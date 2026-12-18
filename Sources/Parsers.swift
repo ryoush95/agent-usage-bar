@@ -129,6 +129,8 @@ final class LogScanner {
     private struct Cached { let mtime: Date; let size: Int; let records: [UsageRecord] }
     private var cache: [String: Cached] = [:]
     private(set) var foundAgents = Set<Agent>()
+    /// 가장 최근에 바뀐 Codex 세션 로그 (한도 정보를 읽는 데 쓴다)
+    private(set) var newestCodexFile: URL?
 
     private struct Source {
         let agent: Agent
@@ -150,6 +152,7 @@ final class LogScanner {
                 URL(fileURLWithPath: String($0).trimmingCharacters(in: .whitespaces)).appendingPathComponent("projects")
             }
         }
+
         let codexHome = env["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".codex")
 
         return [
@@ -170,6 +173,7 @@ final class LogScanner {
         var all: [UsageRecord] = []
         var seenPaths = Set<String>()
         var found = Set<Agent>()
+        var newestCodex: (URL, Date)?
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
 
         for src in sources {
@@ -190,6 +194,7 @@ final class LogScanner {
                         size += w.fileSize ?? 0
                     }
                     guard mtime >= since else { continue }
+                    if src.agent == .codex, mtime > (newestCodex?.1 ?? .distantPast) { newestCodex = (url, mtime) }
                     let path = url.path
                     guard seenPaths.insert(path).inserted else { continue }
                     if let c = cache[path], c.mtime == mtime, c.size == size {
@@ -204,6 +209,7 @@ final class LogScanner {
         }
         cache = cache.filter { seenPaths.contains($0.key) }
         foundAgents = found
+        newestCodexFile = newestCodex?.0
 
         // 재개(resume)된 세션 등으로 같은 응답이 중복 기록된 경우 제거
         var seenKeys = Set<String>()

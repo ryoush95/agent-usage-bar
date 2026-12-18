@@ -17,6 +17,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 swiftc -O -swift-version 5 -parse-as-library \
   -target arm64-apple-macos13 \
   Sources/*.swift -o "$APP/Contents/MacOS/AgentUsage"
+# Claude Code 상태줄 명령 (남은 한도를 앱에 전달)
+swiftc -O -swift-version 5 -target arm64-apple-macos13 \
+  StatusLine/main.swift -o "$APP/Contents/MacOS/agent-usage-statusline"
 cp Info.plist "$APP/Contents/"
 cp -R Resources/*.lproj Resources/AppIcon.icns "$APP/Contents/Resources/"
 codesign --force -s - "$APP" >/dev/null 2>&1
