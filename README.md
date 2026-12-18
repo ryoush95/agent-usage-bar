@@ -2,12 +2,23 @@
 
 Claude Code · Codex CLI · Gemini(Antigravity CLI, 기존 Gemini CLI)가 이 PC에 남긴 로컬 세션 로그를 읽어서 토큰 사용량을 macOS 메뉴바에 보여줍니다. 네트워크 요청은 보내지 않습니다.
 
-## 빌드·실행
-    ./build.sh
-    open build/AgentUsage.app
-    # /Applications 로 옮겨두고 패널의 "로그인 시 실행"을 켜면 로그인할 때 자동으로 실행됩니다
+## 요구 사항
+- **Apple Silicon(M1 이상) Mac 전용**입니다. Intel Mac에서는 빌드되지 않습니다.
+- macOS 13(Ventura) 이상
+- Xcode Command Line Tools (`xcode-select --install`)
 
-터미널에서 집계만 볼 때: `build/AgentUsage.app/Contents/MacOS/AgentUsage --dump`
+## 설치·실행
+    git clone https://github.com/ryoush95/agent-usage-bar.git
+    cd agent-usage-bar
+    ./build.sh install
+
+`/Applications/AgentUsage.app`에 설치되고 바로 실행됩니다. 메뉴바 아이콘을 누르면 패널이 열립니다.
+- 다시 실행할 때: Spotlight(⌘+Space)에서 `AgentUsage`로 검색
+- 자동 실행: 패널 하단의 **"로그인 시 실행"** 체크
+- 업데이트: `git pull && ./build.sh install`
+- 빌드만 하려면: `./build.sh` → `build/AgentUsage.app`
+- 터미널에서 집계만 보려면: `/Applications/AgentUsage.app/Contents/MacOS/AgentUsage --dump`
+- 삭제: 패널에서 종료한 뒤 `/Applications/AgentUsage.app` 삭제
 
 ## 읽는 로그
 | 에이전트 | 위치 |
