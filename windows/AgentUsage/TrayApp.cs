@@ -7,13 +7,14 @@ sealed class TrayApp : ApplicationContext
 {
     readonly NotifyIcon icon;
     readonly UsageStore store;
-    readonly Updater updater = new();
+    readonly Updater updater;
     readonly PanelForm panel;
     readonly ToolStripMenuItem startupItem;
 
     public TrayApp(SynchronizationContext ui)
     {
         store = new UsageStore(ui);
+        updater = new Updater(ExitThread);
         panel = new PanelForm(store, updater, RegisterClaude, ExitThread);
 
         startupItem = new ToolStripMenuItem("로그인 시 실행", null, (_, _) => Startup.Set(!Startup.IsOn));

@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>agent-usage-statusline</AssemblyName>
     <RootNamespace>AgentUsage</RootNamespace>
-    <Version>0.2.1</Version>
+    <Version>0.2.2</Version>
     <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>

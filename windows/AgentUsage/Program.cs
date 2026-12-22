@@ -21,9 +21,14 @@ static class Program
             return 0;
         }
 
+        // 업데이트: 임시 폴더에 받은 새 버전이 원래 폴더의 파일을 교체한다
+        if (args.Length == 3 && args[0] == "--install" && int.TryParse(args[2], out var oldPid))
+            return Updater.RunInstaller(args[1], oldPid);
+
         using var mutex = new Mutex(true, @"Local\AgentUsage.SingleInstance", out var first);
         if (!first) return 0;   // 이미 실행 중
 
+        _ = Task.Run(() => UpdateInstaller.CleanupAsync(AppContext.BaseDirectory));
         ApplicationConfiguration.Initialize();
         var ui = new WindowsFormsSynchronizationContext();
         SynchronizationContext.SetSynchronizationContext(ui);

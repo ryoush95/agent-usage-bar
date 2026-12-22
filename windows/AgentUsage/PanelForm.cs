@@ -629,12 +629,15 @@ sealed class PanelForm : Form
                 DrawText(g, draw, "✓", right - w1 - 6 - w2 - 4, y, px, Theme.Green, bold: true, right: true, family: "Segoe UI Symbol");
                 break;
             case Updater.Kind.Available:
-                var w3 = Link(g, draw, "다운로드", right, y, px, updater.Download, right: true);
+                var w3 = Link(g, draw, "업데이트", right, y, px, updater.Install, right: true);
                 DrawText(g, draw, $"v{updater.LatestVersion} 출시", right - w3 - 6, y, px, T.Text, right: true);
+                break;
+            case Updater.Kind.Installing:
+                DrawText(g, draw, updater.Progress < 100 ? $"받는 중 {updater.Progress}%" : "설치 중…", right, y, px, T.Secondary, right: true);
                 break;
             case Updater.Kind.Failed:
                 var w4 = Link(g, draw, "재시도", right, y, px, updater.Check, right: true);
-                DrawText(g, draw, "업데이트 확인 실패", right - w4 - 6, y, px, Theme.Orange, right: true);
+                DrawText(g, draw, updater.Error, right - w4 - 6, y, px, Theme.Orange, right: true);
                 break;
         }
     }

@@ -11,7 +11,7 @@
     <ApplicationIcon>../AppIcon.ico</ApplicationIcon>
     <AssemblyName>AgentUsage</AssemblyName>
     <RootNamespace>AgentUsage</RootNamespace>
-    <Version>0.2.1</Version>
+    <Version>0.2.2</Version>
     <Product>AgentUsage</Product>
     <Description>AI 에이전트 사용량</Description>
     <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
