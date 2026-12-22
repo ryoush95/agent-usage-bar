@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Windows 트레이 앱. macOS에서도 빌드할 수 있다 (EnableWindowsTargeting) -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>../AppIcon.ico</ApplicationIcon>
+    <AssemblyName>AgentUsage</AssemblyName>
+    <RootNamespace>AgentUsage</RootNamespace>
+    <Version>0.2.1</Version>
+    <Product>AgentUsage</Product>
+    <Description>AI 에이전트 사용량</Description>
+    <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Core/*.cs" />
+    <EmbeddedResource Include="../AppIcon.ico" LogicalName="AppIcon.ico" />
+  </ItemGroup>
+</Project>

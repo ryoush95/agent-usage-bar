@@ -29,7 +29,7 @@ struct AgentUsageApp: App {
                 guard let groups else { print("  \(a.rawValue): 정보 없음"); continue }
                 for g in groups {
                     for w in g.windows {
-                        print("  \(a.rawValue)\(g.label.map { " / \($0)" } ?? "") \(w.name): \(Int((w.remaining * 100).rounded(.down)))% 남음, 초기화 \(w.resetsAt.map(Fmt.until) ?? "-")")
+                        print("  \(a.rawValue)\(g.label.map { " / \($0)" } ?? "") \(w.name): \(Int((w.remaining * 100 + 1e-9).rounded(.down)))% 남음, 초기화 \(w.resetsAt.map(Fmt.until) ?? "-")")
                     }
                 }
             }
@@ -553,7 +553,7 @@ struct UsageChart: View {
     private func xAxisLabel(_ date: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ko_KR")
-        f.dateFormat = period == .today ? "a h시" : "M/d"
+        f.dateFormat = period == .today ? "H시" : "M/d"
         return f.string(from: date)
     }
 
@@ -612,7 +612,7 @@ struct LimitBar: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var pct: Int {
-        Int((window.remaining * 100).rounded(.down))
+        Int((window.remaining * 100 + 1e-9).rounded(.down))
     }
 
     private var resetLabel: String {

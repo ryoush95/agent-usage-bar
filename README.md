@@ -6,6 +6,8 @@ Claude Code · Codex CLI · Gemini(Antigravity CLI, 기존 Gemini CLI)가 이 PC
 
 DMG를 열고 `AgentUsage`를 `Applications` 폴더로 끌어다 놓으면 됩니다. 처음 열 때 macOS가 막으면 [아래 안내](#dmg로-배포)를 참고하세요.
 
+**[⬇ Windows용 zip 다운로드](https://github.com/ryoush95/agent-usage-bar/releases/latest/download/AgentUsage-windows-x64.zip)** (Windows 10/11 x64, 시험판) · 설치 방법은 [Windows 버전](#windows-버전)을 참고하세요.
+
 ## 처음 사용하기
 
 설치한 뒤 한 번만 해 두면 됩니다. 토큰 사용량은 설정 없이 바로 보이고, **남은 한도**만 에이전트별로 준비가 필요합니다.
@@ -97,3 +99,33 @@ Apple 개발자 인증서로 서명·공증하지 않은 앱이라 처음 열 �
 - 업데이트: 패널의 "업데이트 확인"을 누르면 GitHub 최신 릴리스를 확인하고, 새 버전이 있으면 "업데이트" 버튼으로 받아서 교체하고 다시 실행합니다. 자동으로 확인하거나 설치하지는 않습니다. (0.2.0부터 지원)
 - 메뉴바에 오늘 사용한 전체 토큰 수가 표시되고 5분마다 갱신됩니다. 마지막으로 읽은 뒤 바뀐 파일만 다시 읽습니다.
 - 합계 = 캐시 안 된 입력 + 출력 + 캐시 읽기 + 캐시 쓰기입니다. 추론 토큰은 출력에 들어 있습니다.
+
+## Windows 버전
+`windows/` 폴더에 있는 트레이 앱입니다. 작업 표시줄 알림 영역 아이콘을 누르면 macOS와 같은 내용의 패널이 뜹니다. 오른쪽 클릭 메뉴에는 새로고침, Claude Code 상태줄 등록, 로그인 시 실행, 종료가 있습니다.
+
+> ⚠️ macOS에서 Windows용으로 빌드만 했고, 실제 Windows PC에서는 아직 실행해 보지 않았습니다. 로그 읽기·한도·상태줄 로직은 macOS에서 같은 코드로 검증했지만, 화면(패널·트레이)은 Windows에서 확인이 필요합니다.
+
+### 설치
+1. `AgentUsage-windows-x64.zip`을 풀어서 `AgentUsage.exe`와 `agent-usage-statusline.exe`를 **같은 폴더**에 둡니다.
+   옮기지 않을 위치를 권장합니다. 예: `%LOCALAPPDATA%\Programs\AgentUsage`
+2. `AgentUsage.exe`를 실행합니다. 서명하지 않은 앱이라 SmartScreen이 막으면 **추가 정보 → 실행**을 누르세요.
+3. 아이콘이 `^`(숨겨진 아이콘) 안에 들어가 있으면 작업 표시줄로 끌어내 두면 편합니다.
+4. Claude Code 남은 한도: 트레이 아이콘 오른쪽 클릭 → **Claude Code 상태줄 등록…** (또는 패널의 "Claude Code 상태줄 등록" 링크).
+   `%USERPROFILE%\.claude\settings.json`에 상태줄 명령이 등록되고, 원래 파일은 `settings.json.bak-날짜`로 백업됩니다. 등록한 뒤 Claude Code를 한 번 실행하면 한도가 나타납니다. 앱 폴더를 옮기면 다시 등록하세요.
+5. Gemini(Antigravity)는 `agy`가 PATH나 `%USERPROFILE%\.local\bin`에 있으면 따로 설정할 것이 없습니다.
+
+설치 프로그램이 따로 없어서 .NET을 설치하지 않아도 실행됩니다(.NET 포함 단일 exe, 약 63MB). 지우려면 폴더를 지우고, 로그인 시 실행을 켰다면 먼저 꺼 주세요.
+
+### 빌드
+.NET 8 SDK가 필요합니다. macOS에서도 Windows용으로 빌드할 수 있습니다.
+
+    ./windows/build.sh                  # → build/windows/AgentUsage-windows-x64.zip
+    RID=win-arm64 ./windows/build.sh    # ARM용 Windows
+
+로그 읽기 로직만 macOS·Linux에서 확인하려면:
+
+    dotnet run --project windows/CoreCheck            # macOS 버전 --dump 와 같은 형식으로 출력
+
+### 업데이트
+패널의 "업데이트 확인"은 GitHub 최신 릴리스에 `AgentUsage-windows-x64.zip`이 있을 때만 새 버전으로 알려 주고, "다운로드"를 누르면 브라우저로 zip을 받습니다. 자동 교체는 하지 않습니다.
+릴리스를 올릴 때 macOS용 `AgentUsage.dmg`와 함께 이 zip도 올려야 양쪽 업데이트 확인이 모두 동작합니다.
