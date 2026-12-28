@@ -577,6 +577,11 @@ sealed class PanelForm : Form
                     DrawText(g, draw, label, ix, cy, 10.5f, T.Secondary, bold: true);
                     cy += 16;
                 }
+                if (grp.Notice is { } notice)
+                {
+                    DrawText(g, draw, notice, ix, cy, 11, Theme.Red, bold: true, maxW: iw);
+                    cy += 18;
+                }
                 var cols = grp.Windows.Count == 1 ? 1 : 2;
                 var tw = cols == 1 ? iw : (iw - 6) / 2;
                 for (var i = 0; i < grp.Windows.Count; i++)

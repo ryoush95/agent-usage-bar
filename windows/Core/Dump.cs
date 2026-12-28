@@ -32,8 +32,11 @@ public static class Dump
         {
             if (groups == null) { sb.AppendLine($"  {a.Name()}: 정보 없음"); continue; }
             foreach (var g in groups)
+            {
+                if (g.Notice is { } notice) sb.AppendLine($"  {a.Name()}{(g.Label != null ? " / " + g.Label : "")}: {notice}");
                 foreach (var w in g.Windows)
                     sb.AppendLine($"  {a.Name()}{(g.Label != null ? " / " + g.Label : "")} {w.Name}: {w.Percent}% 남음, 초기화 {(w.ResetsAt is { } r ? Fmt.Until(r) : "-")}");
+            }
         }
         return sb.ToString();
     }

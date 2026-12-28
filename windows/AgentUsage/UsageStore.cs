@@ -69,8 +69,10 @@ sealed class UsageStore : IDisposable
             {
                 recs = scanner.Scan(since);
                 found = scanner.FoundAgents;
-                if (Core.Limits.Codex(scanner.CodexLogs) is { } x) lim[Agent.Codex] = x;
+                // 둘 다 외부 명령을 기다리므로 함께 실행한다
+                var codex = Task.Run(() => Core.Limits.Codex(scanner.CodexLogs));
                 if (Core.Limits.Antigravity() is { } g) lim[Agent.Gemini] = g;
+                if (codex.Result is { } x) lim[Agent.Codex] = x;
             }
             catch { }
             ui.Post(_ =>

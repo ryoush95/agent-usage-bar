@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace AgentUsage.Core;
@@ -13,8 +14,11 @@ public sealed record LimitWindow(string Name, double LastRemaining, DateTime? Re
     public int Percent => (int)Math.Floor(Remaining * 100 + 1e-9);
 }
 
-/// <summary>같은 한도를 공유하는 묶음 (Antigravity는 모델 그룹별로 한도가 따로 있다)</summary>
-public sealed record LimitGroup(string? Label, List<LimitWindow> Windows);
+/// <summary>
+/// 같은 한도를 공유하는 묶음 (Antigravity는 모델 그룹별로 한도가 따로 있다).
+/// Notice는 지금 쓸 수 없을 때의 안내. 이때 남은 비율을 모르면 Windows가 비어 있다
+/// </summary>
+public sealed record LimitGroup(string? Label, List<LimitWindow> Windows, string? Notice = null);
 
 public static class Limits
 {
@@ -74,14 +78,14 @@ public static class Limits
         }
     }
 
-    /// <summary>agy 후보를 하나씩 찾아 돌려준다 (앞 후보가 성공하면 뒤쪽 경로는 확인하지 않는다)</summary>
+    static IEnumerable<string> PathDirs() => (Environment.GetEnvironmentVariable("PATH") ?? "")
+        .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     public static IEnumerable<string> FindAgyCandidates()
     {
         var home = LogScanner.Home;
         // PATH에 등록된 실행 파일을 먼저 시도하고, 없으면 기본 설치 위치를 찾는다
-        var dirs = new List<string>();
-        dirs.AddRange((Environment.GetEnvironmentVariable("PATH") ?? "")
-            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        var dirs = PathDirs().ToList();
         if (OperatingSystem.IsWindows())
         {
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -99,10 +103,16 @@ public static class Limits
             dirs.Add("/usr/local/bin");
             dirs.Add(Path.Combine(home, ".gemini", "bin"));
         }
+        return FindCandidates("agy", dirs);
+    }
+
+    /// <summary>실행 파일 후보를 하나씩 찾아 돌려준다 (앞 후보가 성공하면 뒤쪽 경로는 확인하지 않는다)</summary>
+    static IEnumerable<string> FindCandidates(string name, List<string> dirs)
+    {
         // Windows는 모든 폴더에서 .exe를 먼저 찾고, 없거나 실패하면 .cmd/.bat를 찾는다
         var passes = OperatingSystem.IsWindows()
-            ? new[] { new[] { "agy.exe" }, new[] { "agy.cmd", "agy.bat" } }
-            : new[] { new[] { "agy" } };
+            ? new[] { new[] { name + ".exe" }, new[] { name + ".cmd", name + ".bat" } }
+            : new[] { new[] { name } };
         var seen = new HashSet<string>(PathComparer);   // 심볼릭 링크를 푼 실제 경로
         foreach (var names in passes)
             foreach (var rawDir in dirs)
@@ -129,25 +139,29 @@ public static class Limits
     public static List<LimitGroup>? Antigravity()
     {
         var deadline = Environment.TickCount64 + AgyTimeoutMs;
-        List<LimitGroup>? Try(string bin) => ParseAntigravity(Run(bin, new[] { "usage", "--json" },
-            Math.Min(deadline, Environment.TickCount64 + AgyCandidateTimeoutMs)));
+        // 구버전 agy가 남아 있을 수 있으므로 `usage --json`이 성공할 때까지 후보를 하나씩 찾아 시도한다
+        return TryCandidates(ref lastAgy, FindAgyCandidates(), deadline, bin => ParseAntigravity(
+            Run(bin, new[] { "usage", "--json" }, Math.Min(deadline, Environment.TickCount64 + AgyCandidateTimeoutMs))));
+    }
 
+    /// <summary>마지막으로 성공한 경로를 먼저 시도하고, 실패하면 나머지 후보를 차례로 시도한다</summary>
+    static T? TryCandidates<T>(ref string? last, IEnumerable<string> candidates, long deadline, Func<string, T?> attempt) where T : class
+    {
         string? failed = null;
-        if (lastAgy is { } cached)
+        if (last is { } cached)
         {
-            if (Try(cached) is { } groups) return groups;
-            lastAgy = null;
+            if (attempt(cached) is { } result) return result;
+            last = null;
             failed = RealPath(cached);
         }
-        // 구버전 agy가 남아 있을 수 있으므로 `usage --json`이 성공할 때까지 후보를 하나씩 찾아 시도한다
-        foreach (var bin in FindAgyCandidates())
+        foreach (var bin in candidates)
         {
             if (Environment.TickCount64 >= deadline) break;
             if (failed != null && PathComparer.Equals(RealPath(bin), failed)) continue;
-            if (Try(bin) is { } groups)
+            if (attempt(bin) is { } result)
             {
-                lastAgy = bin;
-                return groups;
+                last = bin;
+                return result;
             }
         }
         return null;
@@ -184,17 +198,173 @@ public static class Limits
         catch { return null; }
     }
 
-    // Codex — 세션 로그 token_count 이벤트의 rate_limits
+    // Codex — `codex app-server`에 실시간으로 묻고, 안 되면 세션 로그 token_count 이벤트의 rate_limits를 읽는다
 
-    sealed record CodexReading(DateTime Logged, List<LimitWindow> Windows);
+    const int CodexTimeoutMs = 10_000;
+    /// <summary>후보 하나의 제한 시간. 앞 후보가 멈춰도 뒤 후보를 시도할 시간을 남긴다</summary>
+    const int CodexCandidateTimeoutMs = 5_000;
+    /// <summary>마지막으로 성공한 codex 경로와 응답 (갱신 작업에서만 쓴다)</summary>
+    static string? lastCodex;
+    static (DateTime At, List<LimitGroup> Groups)? lastCodexLive;
+
+    /// <summary>
+    /// 다른 기기에서 쓴 양이나 크레딧 소진은 이 PC의 로그로 알 수 없어 실시간 조회를 먼저 쓴다.
+    /// 조회에 실패하면 마지막 응답과 로그 기록 중 더 최근 것을 돌려준다
+    /// </summary>
+    public static List<LimitGroup>? Codex(List<CodexLog> logs)
+    {
+        if (CodexLive() is { } live)
+        {
+            lastCodexLive = (DateTime.Now, live);
+            return live;
+        }
+        var logged = CodexFromLogs(logs);
+        if (lastCodexLive is { } last && (logged == null || logged.Logged <= last.At)) return last.Groups;
+        return logged == null ? null : new() { logged.Group };
+    }
+
+    static List<LimitGroup>? CodexLive()
+    {
+        var deadline = Environment.TickCount64 + CodexTimeoutMs;
+        return TryCandidates(ref lastCodex, FindCodexCandidates(), deadline, bin => ParseCodexLive(
+            ReadCodexRateLimits(bin, Math.Min(deadline, Environment.TickCount64 + CodexCandidateTimeoutMs))));
+    }
+
+    static IEnumerable<string> FindCodexCandidates()
+    {
+        var home = LogScanner.Home;
+        var dirs = PathDirs().ToList();
+        if (OperatingSystem.IsWindows())
+        {
+            var npm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm");
+            dirs.Add(Path.Combine(home, ".local", "bin"));
+            dirs.Add(npm);
+            // npm으로 설치하면 폴더에는 codex.cmd만 있고 실제 exe는 패키지 안에 있다. cmd·node를 거치지 않게 exe를 먼저 찾는다
+            var packages = new[] { ("codex-win32-x64", "x86_64-pc-windows-msvc"), ("codex-win32-arm64", "aarch64-pc-windows-msvc") };
+            if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64) Array.Reverse(packages);
+            foreach (var d in dirs.Select(d => d.Trim('"')).Distinct(PathComparer).ToList())
+                foreach (var (package, target) in packages)
+                {
+                    var modules = Path.Combine(d, "node_modules", "@openai");
+                    dirs.Add(Path.Combine(modules, "codex", "node_modules", "@openai", package, "vendor", target, "bin"));
+                    dirs.Add(Path.Combine(modules, package, "vendor", target, "bin"));
+                }
+        }
+        else dirs.AddRange(new[] { Path.Combine(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin" });
+        return FindCandidates("codex", dirs);
+    }
+
+    /// <summary>
+    /// app-server와 JSON-RPC(한 줄에 하나)로 주고받는다: initialize → initialized → account/rateLimits/read.
+    /// 모델을 호출하지 않으므로 한도를 쓰지 않는다. 응답의 result를 돌려준다
+    /// </summary>
+    static JsonElement? ReadCodexRateLimits(string bin, long deadline)
+    {
+        var psi = StartInfo(bin, new[] { "app-server" });
+        psi.RedirectStandardInput = true;
+        psi.StandardInputEncoding = new System.Text.UTF8Encoding(false);
+        psi.WorkingDirectory = Path.GetTempPath();   // 앱이 실행된 폴더의 프로젝트 설정을 읽지 않게
+        int Left() => (int)Math.Max(0, deadline - Environment.TickCount64);
+        try
+        {
+            using var p = Process.Start(psi);
+            if (p == null) return null;
+            try
+            {
+                _ = p.StandardError.ReadToEndAsync();
+
+                void Send(string json) { p.StandardInput.Write(json + "\n"); p.StandardInput.Flush(); }
+                JsonElement? Receive(int id)
+                {
+                    while (true)
+                    {
+                        var read = p.StandardOutput.ReadLineAsync();
+                        if (!read.Wait(Left()) || read.Result is not { } line) return null;
+                        if (line.Length == 0) continue;
+                        // 사이에 섞여 오는 알림이나 JSON이 아닌 출력은 건너뛴다
+                        JsonDocument doc;
+                        try { doc = JsonDocument.Parse(line); } catch (JsonException) { continue; }
+                        using (doc)
+                        {
+                            if (doc.RootElement.Num("id") != id || doc.RootElement.Str("method") != null) continue;
+                            var result = doc.RootElement.Get("result");
+                            return result.ValueKind == JsonValueKind.Object ? result.Clone() : null;
+                        }
+                    }
+                }
+
+                Send("""{"id":1,"method":"initialize","params":{"clientInfo":{"name":"agentusage","title":"AgentUsage","version":"1.0"}}}""");
+                if (Receive(1) == null) return null;
+                Send("""{"method":"initialized"}""");
+                Send("""{"id":2,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}""");
+                return Receive(2);
+            }
+            finally
+            {
+                // 입력을 닫으면 스스로 끝난다. 끝나지 않으면 하위 프로세스까지 종료한다
+                try { p.StandardInput.Close(); } catch { }
+                try { if (!p.WaitForExit(Math.Min(1000, Left()))) p.Kill(true); } catch { }
+            }
+        }
+        catch { return null; }
+    }
+
+    static List<LimitGroup>? ParseCodexLive(JsonElement? response)
+    {
+        if (response is not { } res) return null;
+        var buckets = new List<(string Id, JsonElement Data)>();
+        var byId = res.Get("rateLimitsByLimitId");
+        if (byId.ValueKind == JsonValueKind.Object)
+            foreach (var b in byId.EnumerateObject()) buckets.Add((b.Name, b.Value));
+        if (buckets.Count == 0) buckets.Add(("codex", res.Get("rateLimits")));
+
+        // 사용 가능 여부는 서버가 알려 준 값을 따르고, 없을 때만 한도 종류로 판단한다
+        var allowed = res.Get("ordinaryUsageAllowed").ValueKind;
+        var result = new List<LimitGroup>();
+        foreach (var (id, data) in buckets.OrderBy(b => b.Id == "codex" ? 0 : 1))
+        {
+            var main = id == "codex" || buckets.Count == 1;
+            var windows = CodexWindows(data, "usedPercent", "windowDurationMins", "resetsAt", DateTime.Now);
+            var reached = data.Str("rateLimitReachedType");
+            var blocked = main && allowed is (JsonValueKind.True or JsonValueKind.False) ? allowed == JsonValueKind.False : reached != null;
+            if (windows.Count == 0 && !blocked) continue;
+            result.Add(new LimitGroup(main ? null : data.Str("limitName") ?? id, windows, blocked ? CodexNotice(reached) : null));
+        }
+        return result.Count > 0 ? result : null;
+    }
+
+    static string CodexNotice(string? reachedType) => "사용 불가 · " + reachedType switch
+    {
+        "workspace_owner_credits_depleted" or "workspace_member_credits_depleted" => "워크스페이스 크레딧 소진",
+        "workspace_owner_usage_limit_reached" or "workspace_member_usage_limit_reached" => "워크스페이스 사용 한도 도달",
+        _ => "사용 한도 도달",
+    };
+
+    static List<LimitWindow> CodexWindows(JsonElement limits, string usedKey, string minutesKey, string resetKey, DateTime logged)
+    {
+        var windows = new List<LimitWindow>();
+        foreach (var key in new[] { "primary", "secondary" })
+        {
+            var w = limits.Get(key);
+            if (w.Num(usedKey) is not { } used || !double.IsFinite(used)) continue;
+            DateTime? reset = null;
+            if (w.Num(resetKey) is { } at) reset = DateTimeOffset.FromUnixTimeMilliseconds((long)(at * 1000)).LocalDateTime;
+            else if (w.Num("resets_in_seconds") is { } secs) reset = logged.AddSeconds(secs);
+            windows.Add(new LimitWindow(WindowName(key, (int?)w.Num(minutesKey)), Math.Clamp(1 - used / 100, 0, 1), reset));
+        }
+        return windows;
+    }
+
+    sealed record CodexReading(DateTime Logged, LimitGroup Group);
     /// <summary>바뀌지 않은 파일은 다시 읽지 않는다 (갱신 작업에서만 쓴다)</summary>
     static readonly Dictionary<string, (DateTime MTime, long Size, CodexReading? Reading)> codexCache = new();
 
     /// <summary>
-    /// 값이 있는 가장 최근 기록을 찾는다. 한도를 다 쓰면 Codex가 값이 빈 기록(primary: null)을 남기고,
-    /// 막 시작한 세션에는 기록이 없어서 마지막 파일의 마지막 기록만 보면 한도가 사라진다.
+    /// 가장 최근 기록을 찾는다. 막 시작한 세션에는 기록이 없을 수 있어 이전 세션까지 본다.
+    /// 한도를 다 쓰면 Codex가 비율 없이(primary: null) rate_limit_reached_type만 남기는데,
+    /// 이때 그 전의 비율을 보여 주면 여유가 있는 것처럼 보이므로 사용 불가로만 표시한다.
     /// </summary>
-    public static List<LimitGroup>? Codex(List<CodexLog> logs)
+    static CodexReading? CodexFromLogs(List<CodexLog> logs)
     {
         var paths = logs.Select(l => l.Path).ToHashSet();
         foreach (var k in codexCache.Keys.Where(k => !paths.Contains(k)).ToList()) codexCache.Remove(k);
@@ -205,7 +375,7 @@ public static class Limits
             if (best != null && log.MTime <= best.Logged) break;
             if (ReadCodex(log) is { } r && (best == null || r.Logged > best.Logged)) best = r;
         }
-        return best == null ? null : new() { new LimitGroup(null, best.Windows) };
+        return best;
     }
 
     static CodexReading? ReadCodex(CodexLog log)
@@ -233,18 +403,10 @@ public static class Limits
                 var rl = obj.Get("payload").Get("rate_limits");
                 if (rl.ValueKind != JsonValueKind.Object) continue;
                 var logged = Parsers.Date(obj.Get("timestamp")) ?? mtime;
-                var windows = new List<LimitWindow>();
-                foreach (var key in new[] { "primary", "secondary" })
-                {
-                    var w = rl.Get(key);
-                    if (w.Num("used_percent") is not { } used) continue;
-                    DateTime? reset = null;
-                    if (w.Num("resets_at") is { } at) reset = DateTimeOffset.FromUnixTimeMilliseconds((long)(at * 1000)).LocalDateTime;
-                    else if (w.Num("resets_in_seconds") is { } secs) reset = logged.AddSeconds(secs);
-                    var remaining = Math.Max(0, 1 - used / 100);
-                    windows.Add(new LimitWindow(WindowName(key, (int?)w.Num("window_minutes")), remaining, reset));
-                }
-                if (windows.Count > 0) return new CodexReading(logged, windows);
+                var windows = CodexWindows(rl, "used_percent", "window_minutes", "resets_at", logged);
+                var notice = rl.Str("rate_limit_reached_type") is { } reached
+                    ? $"{CodexNotice(reached)} ({logged:M'/'d HH':'mm} 기록)" : null;
+                if (windows.Count > 0 || notice != null) return new CodexReading(logged, new LimitGroup(null, windows, notice));
             }
             catch { continue; }
         }
@@ -278,7 +440,7 @@ public static class Limits
 
     // 공통
 
-    static string? Run(string tool, string[] args, long deadline)
+    static ProcessStartInfo StartInfo(string tool, string[] args)
     {
         var psi = new ProcessStartInfo
         {
@@ -300,9 +462,14 @@ public static class Limits
             psi.FileName = tool;
             foreach (var a in args) psi.ArgumentList.Add(a);
         }
+        return psi;
+    }
+
+    static string? Run(string tool, string[] args, long deadline)
+    {
         try
         {
-            using var p = Process.Start(psi);
+            using var p = Process.Start(StartInfo(tool, args));
             if (p == null) return null;
             var outTask = p.StandardOutput.ReadToEndAsync();
             _ = p.StandardError.ReadToEndAsync();

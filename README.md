@@ -1,6 +1,6 @@
 # AI 사용량 메뉴바 앱
 
-Claude Code · Codex CLI · Gemini(Antigravity CLI, 기존 Gemini CLI)가 이 PC에 남긴 로컬 세션 로그를 읽어서 토큰 사용량을 macOS 메뉴바에 보여줍니다. 사용량은 이 PC의 로그만 읽으며 외부로 보내지 않습니다. 네트워크는 "업데이트 확인"을 눌렀을 때 GitHub 릴리스 조회에만 씁니다.
+Claude Code · Codex CLI · Gemini(Antigravity CLI, 기존 Gemini CLI)가 이 PC에 남긴 로컬 세션 로그를 읽어서 토큰 사용량을 macOS 메뉴바에 보여줍니다. 사용량은 이 PC의 로그만 읽으며 외부로 보내지 않습니다. 앱이 직접 네트워크를 쓰는 것은 "업데이트 확인"과 업데이트 받기(GitHub)뿐입니다. 남은 한도를 조회할 때는 설치된 공식 CLI(Gemini는 `agy`, Windows의 Codex는 `codex`)를 실행하며, 이 CLI가 각자의 로그인으로 해당 서비스에 접속합니다.
 
 **[⬇ AgentUsage.dmg 다운로드](https://github.com/ryoush95/agent-usage-bar/releases/latest/download/AgentUsage.dmg)** (Apple Silicon Mac, macOS 13 이상) · [모든 릴리스](https://github.com/ryoush95/agent-usage-bar/releases)
 
@@ -56,7 +56,9 @@ PY
 - Gemini 카드의 **"Antigravity의 Claude·GPT 모델"**은 agy 안에서 Claude·GPT 모델을 쓸 때 줄어드는 Antigravity 쪽 한도입니다. Claude Code 한도와는 별개입니다.
 
 ### 4. Codex 남은 한도
-- 따로 설정할 것은 없습니다. Codex CLI를 한 번 쓰면 세션 로그에 한도가 기록되고 앱이 그 값을 보여 줍니다.
+- 따로 설정할 것은 없습니다.
+- **macOS**: Codex CLI를 한 번 쓰면 세션 로그에 한도가 기록되고 앱이 그 값을 보여 줍니다.
+- **Windows**: Codex CLI에 로그인되어 있으면 앱이 5분마다 `codex app-server`로 현재 한도를 조회합니다. 모델을 호출하지 않으므로 한도를 쓰지 않습니다. 조회에 실패하면 마지막 조회 결과와 세션 로그 중 더 최근 값을 보여 줍니다. 크레딧 소진 등으로 쓸 수 없으면 카드에 "사용 불가"와 이유가 표시됩니다.
 
 ## 요구 사항
 - **Apple Silicon(M1 이상) Mac 전용**입니다. Intel Mac에서는 빌드되지 않습니다.
@@ -94,7 +96,7 @@ Apple 개발자 인증서로 서명·공증하지 않은 앱이라 처음 열 �
 
 - 남은 한도: 에이전트 카드에 5시간·주간 한도가 얼마나 남았는지와 초기화까지 남은 시간이 표시됩니다.
   - Gemini(Antigravity): `agy usage --json` 결과 (모델 그룹별)
-  - Codex: 가장 최근 세션 로그에 기록된 `rate_limits`
+  - Codex: macOS는 가장 최근 세션 로그에 기록된 `rate_limits`, Windows는 `codex app-server` 실시간 조회 (실패하면 세션 로그)
   - Claude Code: 상태줄 명령이 `~/.claude/agent-usage/rate-limits.json`에 남긴 `rate_limits` ([상태줄 등록 필요](#2-claude-code-남은-한도-연결-상태줄-등록))
 - 차트 막대에 마우스를 올리면 그 시간·날짜의 합계와 에이전트별 토큰 수가 보입니다.
 - 업데이트: 패널의 "업데이트 확인"을 누르면 GitHub 최신 릴리스를 확인하고, 새 버전이 있으면 "업데이트" 버튼으로 받아서 교체하고 다시 실행합니다. 자동으로 확인하거나 설치하지는 않습니다. (0.2.0부터 지원)
@@ -113,7 +115,7 @@ Apple 개발자 인증서로 서명·공증하지 않은 앱이라 처음 열 �
 3. 아이콘이 `^`(숨겨진 아이콘) 안에 들어가 있으면 작업 표시줄로 끌어내 두면 편합니다.
 4. Claude Code 남은 한도: 트레이 아이콘 오른쪽 클릭 → **Claude Code 상태줄 등록…** (또는 패널의 "Claude Code 상태줄 등록" 링크).
    `%USERPROFILE%\.claude\settings.json`에 상태줄 명령이 등록되고, 원래 파일은 `settings.json.bak-날짜`로 백업됩니다. 등록한 뒤 Claude Code를 한 번 실행하면 한도가 나타납니다. 앱 폴더를 옮기면 다시 등록하세요.
-5. Gemini(Antigravity)는 `agy`가 PATH나 `%USERPROFILE%\.local\bin`에 있으면 따로 설정할 것이 없습니다.
+5. Gemini(Antigravity)는 `agy`가, Codex는 `codex`가 PATH나 기본 설치 위치에 있고 로그인되어 있으면 따로 설정할 것이 없습니다.
 
 설치 프로그램이 따로 없어서 .NET을 설치하지 않아도 실행됩니다(.NET 포함 단일 exe, 약 63MB). 지우려면 폴더를 지우고, 로그인 시 실행을 켰다면 먼저 꺼 주세요.
 
