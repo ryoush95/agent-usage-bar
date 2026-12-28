@@ -30,7 +30,7 @@ struct AgentUsageApp: App {
                 guard let groups else { print("  \(a.rawValue): 정보 없음"); continue }
                 for g in groups {
                     for w in g.windows {
-                        print("  \(a.rawValue)\(g.label.map { " / \($0)" } ?? "") \(w.name): \(Int((w.remaining * 100 + 1e-9).rounded(.down)))% 남음, 초기화 \(w.resetsAt.map(Fmt.until) ?? "-")")
+                        print("  \(a.rawValue)\(g.label.map { " / \($0)" } ?? "") \(w.name): \(w.percent)% 남음, 초기화 \(w.resetsAt.map(Fmt.until) ?? "-")")
                     }
                 }
             }
@@ -55,6 +55,9 @@ final class UsageStore: ObservableObject {
     @Published private(set) var lastUpdated: Date?
     @Published private(set) var isLoading = false
 
+    let notifier = ResetNotifier()
+    private var notifierLink: AnyCancellable?
+
     private let scanner = LogScanner()
     private let queue = DispatchQueue(label: "agent-usage.scan", qos: .utility)
     private var timer: Timer?
@@ -63,6 +66,7 @@ final class UsageStore: ObservableObject {
     private var pendingClaudeReload: DispatchWorkItem?
 
     init() {
+        notifierLink = $limits.dropFirst().sink { [notifier] in notifier.update($0) }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
         watchClaudeLimits()
@@ -99,6 +103,14 @@ final class UsageStore: ObservableObject {
             let found = self.scanner.foundAgents
             var lim: [Agent: [LimitGroup]] = [:]
             lim[.codex] = Limits.codex(self.scanner.codexLogs)
+            // agy 응답은 오래 걸릴 수 있어, 먼저 읽은 한도는 기다리지 않고 반영한다 (초기화 직전이면 알림을 놓치지 않게)
+            let codex = lim[.codex]
+            DispatchQueue.main.async {
+                var early = self.limits
+                early[.claude] = Limits.claude()
+                early[.codex] = codex
+                self.limits = early
+            }
             lim[.gemini] = Limits.antigravity()
             DispatchQueue.main.async {
                 // agy 응답을 기다리는 사이 상태줄이 새 값을 저장했을 수 있어 적용하는 순간에 읽는다
@@ -353,10 +365,13 @@ struct UsagePanel: View {
                                 launchAtLogin = SMAppService.mainApp.status == .enabled
                             }
                         }
-                    Spacer()
+                    ResetAlertToggle(notifier: store.notifier)
+                    Spacer(minLength: 0)
                     UpdateBanner(updater: updater)
                 }
                 .font(.system(size: 11))
+
+                ResetAlertNotice(notifier: store.notifier)
 
                 HStack {
                     Text("v\(updater.currentVersion)" + (store.lastUpdated.map { " · 갱신 \(Fmt.time($0))" } ?? ""))
@@ -627,10 +642,6 @@ struct LimitBar: View {
     @Environment(\.panelNow) private var now   // 바뀌면 다시 그린다
     @Environment(\.colorScheme) private var colorScheme
 
-    private var pct: Int {
-        Int((window.remaining * 100 + 1e-9).rounded(.down))
-    }
-
     private var resetLabel: String {
         window.resetsAt.map(Fmt.until) ?? (window.remaining >= 1 ? "사용 안 함" : "")
     }
@@ -649,7 +660,7 @@ struct LimitBar: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 2)
-                Text("\(pct)%")
+                Text("\(window.percent)%")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(pctColor)

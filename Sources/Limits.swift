@@ -8,6 +8,8 @@ struct LimitWindow: Identifiable {
     let resetsAt: Date?
     /// 남은 비율 0...1. 읽은 뒤에 초기화 시각이 지났다면 한도가 다시 찼다
     var remaining: Double { (resetsAt.map { $0 <= Date() } ?? false) ? 1 : lastRemaining }
+    /// agy가 내림한 값을 보여주므로 맞춰서 내림
+    var percent: Int { Int((remaining * 100 + 1e-9).rounded(.down)) }
     var id: String { name }
 }
 
