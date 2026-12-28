@@ -24,7 +24,7 @@ public static class Dump
         var lim = new (Agent, List<LimitGroup>?)[]
         {
             (Agent.Claude, Limits.Claude()),
-            (Agent.Codex, scanner.NewestCodexFile is { } f ? Limits.Codex(f) : null),
+            (Agent.Codex, Limits.Codex(scanner.CodexLogs)),
             (Agent.Gemini, Limits.Antigravity()),
         };
         sb.AppendLine("[남은 한도]");

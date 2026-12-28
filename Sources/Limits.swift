@@ -64,12 +64,38 @@ enum Limits {
 
     // MARK: Codex — 세션 로그 token_count 이벤트의 rate_limits
 
-    static func codex(latestFile url: URL) -> [LimitGroup]? {
-        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { return nil }
+    private struct CodexReading { let logged: Date; let windows: [LimitWindow] }
+    /// 바뀌지 않은 파일은 다시 읽지 않는다 (갱신 작업에서만 쓴다)
+    private static var codexCache: [String: (mtime: Date, size: Int, reading: CodexReading?)] = [:]
+
+    /// 값이 있는 가장 최근 기록을 찾는다. 한도를 다 쓰면 Codex가 값이 빈 기록(primary: null)을 남기고,
+    /// 막 시작한 세션에는 기록이 없어서 마지막 파일의 마지막 기록만 보면 한도가 사라진다.
+    static func codex(_ logs: [CodexLog]) -> [LimitGroup]? {
+        let paths = Set(logs.map(\.url.path))
+        codexCache = codexCache.filter { paths.contains($0.key) }
+        var best: CodexReading?
+        for log in logs {
+            // 최근에 바뀐 순서라, 이 뒤의 파일에는 더 새로운 기록이 없다
+            if let best, log.mtime <= best.logged { break }
+            if let r = codexReading(log), r.logged > (best?.logged ?? .distantPast) { best = r }
+        }
+        return best.map { [LimitGroup(label: nil, windows: $0.windows)] }
+    }
+
+    private static func codexReading(_ log: CodexLog) -> CodexReading? {
+        let path = log.url.path
+        if let c = codexCache[path], c.mtime == log.mtime, c.size == log.size { return c.reading }
+        guard let data = try? Data(contentsOf: log.url) else { return codexCache[path]?.reading }
+        let reading = lastCodexReading(String(decoding: data, as: UTF8.self), mtime: log.mtime)
+        codexCache[path] = (log.mtime, log.size, reading)
+        return reading
+    }
+
+    private static func lastCodexReading(_ text: String, mtime: Date) -> CodexReading? {
         for line in text.split(separator: "\n").reversed() where line.contains("\"rate_limits\"") {
             guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
                   let rl = (obj["payload"] as? [String: Any])?["rate_limits"] as? [String: Any] else { continue }
-            let logged = Parsers.date(obj["timestamp"]) ?? Date()
+            let logged = Parsers.date(obj["timestamp"]) ?? mtime
             let windows = ["primary", "secondary"].compactMap { key -> LimitWindow? in
                 guard let w = rl[key] as? [String: Any],
                       let used = (w["used_percent"] as? NSNumber)?.doubleValue else { return nil }
@@ -79,7 +105,7 @@ enum Limits {
                 return LimitWindow(name: windowName(key, minutes: (w["window_minutes"] as? NSNumber)?.intValue),
                                    lastRemaining: max(0, 1 - used / 100), resetsAt: reset)
             }
-            return windows.isEmpty ? nil : [LimitGroup(label: nil, windows: windows)]
+            if !windows.isEmpty { return CodexReading(logged: logged, windows: windows) }
         }
         return nil
     }

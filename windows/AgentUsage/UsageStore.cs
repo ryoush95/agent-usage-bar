@@ -69,7 +69,7 @@ sealed class UsageStore : IDisposable
             {
                 recs = scanner.Scan(since);
                 found = scanner.FoundAgents;
-                if (scanner.NewestCodexFile is { } f && Core.Limits.Codex(f) is { } x) lim[Agent.Codex] = x;
+                if (Core.Limits.Codex(scanner.CodexLogs) is { } x) lim[Agent.Codex] = x;
                 if (Core.Limits.Antigravity() is { } g) lim[Agent.Gemini] = g;
             }
             catch { }

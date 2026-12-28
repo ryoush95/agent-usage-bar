@@ -1,5 +1,8 @@
 namespace AgentUsage.Core;
 
+/// <summary>Codex 세션 로그 파일 하나</summary>
+public sealed record CodexLog(string Path, DateTime MTime, long Size);
+
 /// <summary>로그 폴더를 훑어 기록을 모은다. 파일별로 (수정시각, 크기)를 캐시해 바뀐 파일만 다시 읽는다.</summary>
 public sealed class LogScanner
 {
@@ -8,8 +11,8 @@ public sealed class LogScanner
 
     readonly Dictionary<string, Cached> cache = new();
     public HashSet<Agent> FoundAgents { get; private set; } = new();
-    /// <summary>가장 최근에 바뀐 Codex 세션 로그 (한도 정보를 읽는 데 쓴다)</summary>
-    public string? NewestCodexFile { get; private set; }
+    /// <summary>Codex 세션 로그, 최근에 바뀐 순서 (한도 정보를 읽는 데 쓴다)</summary>
+    public List<CodexLog> CodexLogs { get; private set; } = new();
 
     public static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
@@ -50,7 +53,7 @@ public sealed class LogScanner
         var all = new List<UsageRecord>();
         var seenPaths = new HashSet<string>();
         var found = new HashSet<Agent>();
-        (string Path, DateTime MTime)? newestCodex = null;
+        var codex = new List<CodexLog>();
 
         foreach (var src in Sources())
         {
@@ -76,9 +79,8 @@ public sealed class LogScanner
                         }
                     }
                     if (mtime < since) continue;
-                    if (src.Agent == Agent.Codex && (newestCodex == null || mtime > newestCodex.Value.MTime))
-                        newestCodex = (path, mtime);
                     if (!seenPaths.Add(path)) continue;
+                    if (src.Agent == Agent.Codex) codex.Add(new CodexLog(path, mtime, size));
                     if (cache.TryGetValue(path, out var c) && c.MTime == mtime && c.Size == size)
                         all.AddRange(c.Records);
                     else
@@ -100,7 +102,7 @@ public sealed class LogScanner
         }
         foreach (var k in cache.Keys.Where(k => !seenPaths.Contains(k)).ToList()) cache.Remove(k);
         FoundAgents = found;
-        NewestCodexFile = newestCodex?.Path;
+        CodexLogs = codex.OrderByDescending(l => l.MTime).ToList();
 
         // 재개(resume)된 세션 등으로 같은 응답이 중복 기록된 경우 제거
         var seenKeys = new HashSet<string>();

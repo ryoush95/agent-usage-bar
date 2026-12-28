@@ -105,10 +105,41 @@ public static class Limits
 
     // Codex — 세션 로그 token_count 이벤트의 rate_limits
 
-    public static List<LimitGroup>? Codex(string latestFile)
+    sealed record CodexReading(DateTime Logged, List<LimitWindow> Windows);
+    /// <summary>바뀌지 않은 파일은 다시 읽지 않는다 (갱신 작업에서만 쓴다)</summary>
+    static readonly Dictionary<string, (DateTime MTime, long Size, CodexReading? Reading)> codexCache = new();
+
+    /// <summary>
+    /// 값이 있는 가장 최근 기록을 찾는다. 한도를 다 쓰면 Codex가 값이 빈 기록(primary: null)을 남기고,
+    /// 막 시작한 세션에는 기록이 없어서 마지막 파일의 마지막 기록만 보면 한도가 사라진다.
+    /// </summary>
+    public static List<LimitGroup>? Codex(List<CodexLog> logs)
     {
+        var paths = logs.Select(l => l.Path).ToHashSet();
+        foreach (var k in codexCache.Keys.Where(k => !paths.Contains(k)).ToList()) codexCache.Remove(k);
+        CodexReading? best = null;
+        foreach (var log in logs)
+        {
+            // 최근에 바뀐 순서라, 이 뒤의 파일에는 더 새로운 기록이 없다
+            if (best != null && log.MTime <= best.Logged) break;
+            if (ReadCodex(log) is { } r && (best == null || r.Logged > best.Logged)) best = r;
+        }
+        return best == null ? null : new() { new LimitGroup(null, best.Windows) };
+    }
+
+    static CodexReading? ReadCodex(CodexLog log)
+    {
+        var hit = codexCache.TryGetValue(log.Path, out var c);
+        if (hit && c.MTime == log.MTime && c.Size == log.Size) return c.Reading;
         string text;
-        try { text = Parsers.ReadShared(latestFile); } catch { return null; }
+        try { text = Parsers.ReadShared(log.Path); } catch { return hit ? c.Reading : null; }
+        var reading = LastCodexReading(text, log.MTime);
+        codexCache[log.Path] = (log.MTime, log.Size, reading);
+        return reading;
+    }
+
+    static CodexReading? LastCodexReading(string text, DateTime mtime)
+    {
         var lines = text.Split('\n');
         for (var i = lines.Length - 1; i >= 0; i--)
         {
@@ -120,7 +151,7 @@ public static class Limits
                 var obj = doc.RootElement;
                 var rl = obj.Get("payload").Get("rate_limits");
                 if (rl.ValueKind != JsonValueKind.Object) continue;
-                var logged = Parsers.Date(obj.Get("timestamp")) ?? DateTime.Now;
+                var logged = Parsers.Date(obj.Get("timestamp")) ?? mtime;
                 var windows = new List<LimitWindow>();
                 foreach (var key in new[] { "primary", "secondary" })
                 {
@@ -132,7 +163,7 @@ public static class Limits
                     var remaining = Math.Max(0, 1 - used / 100);
                     windows.Add(new LimitWindow(WindowName(key, (int?)w.Num("window_minutes")), remaining, reset));
                 }
-                return windows.Count == 0 ? null : new() { new LimitGroup(null, windows) };
+                if (windows.Count > 0) return new CodexReading(logged, windows);
             }
             catch { continue; }
         }

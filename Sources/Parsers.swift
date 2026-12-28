@@ -125,13 +125,16 @@ enum Parsers {
     }
 }
 
+/// Codex 세션 로그 파일 하나
+struct CodexLog { let url: URL; let mtime: Date; let size: Int }
+
 /// 로그 폴더를 훑어 기록을 모은다. 파일별로 (수정시각, 크기)를 캐시해 바뀐 파일만 다시 읽는다.
 final class LogScanner {
     private struct Cached { let mtime: Date; let size: Int; let records: [UsageRecord] }
     private var cache: [String: Cached] = [:]
     private(set) var foundAgents = Set<Agent>()
-    /// 가장 최근에 바뀐 Codex 세션 로그 (한도 정보를 읽는 데 쓴다)
-    private(set) var newestCodexFile: URL?
+    /// Codex 세션 로그, 최근에 바뀐 순서 (한도 정보를 읽는 데 쓴다)
+    private(set) var codexLogs: [CodexLog] = []
 
     private struct Source {
         let agent: Agent
@@ -174,7 +177,7 @@ final class LogScanner {
         var all: [UsageRecord] = []
         var seenPaths = Set<String>()
         var found = Set<Agent>()
-        var newestCodex: (URL, Date)?
+        var codex: [CodexLog] = []
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
 
         for src in sources {
@@ -195,9 +198,9 @@ final class LogScanner {
                         size += w.fileSize ?? 0
                     }
                     guard mtime >= since else { continue }
-                    if src.agent == .codex, mtime > (newestCodex?.1 ?? .distantPast) { newestCodex = (url, mtime) }
                     let path = url.path
                     guard seenPaths.insert(path).inserted else { continue }
+                    if src.agent == .codex { codex.append(CodexLog(url: url, mtime: mtime, size: size)) }
                     if let c = cache[path], c.mtime == mtime, c.size == size {
                         all += c.records
                     } else if let recs = try? src.parse(url) {
@@ -212,7 +215,7 @@ final class LogScanner {
         }
         cache = cache.filter { seenPaths.contains($0.key) }
         foundAgents = found
-        newestCodexFile = newestCodex?.0
+        codexLogs = codex.sorted { $0.mtime > $1.mtime }
 
         // 재개(resume)된 세션 등으로 같은 응답이 중복 기록된 경우 제거
         var seenKeys = Set<String>()

@@ -23,7 +23,7 @@ struct AgentUsageApp: App {
             }
             let scanner = LogScanner(); _ = scanner.scan(since: Period.month.start())
             let lim: [(Agent, [LimitGroup]?)] = [(.claude, Limits.claude()),
-                       (.codex, scanner.newestCodexFile.flatMap { Limits.codex(latestFile: $0) }),
+                       (.codex, Limits.codex(scanner.codexLogs)),
                        (.gemini, Limits.antigravity())]
             print("[남은 한도]")
             for (a, groups) in lim {
@@ -98,7 +98,7 @@ final class UsageStore: ObservableObject {
             let recs = self.scanner.scan(since: since)
             let found = self.scanner.foundAgents
             var lim: [Agent: [LimitGroup]] = [:]
-            lim[.codex] = self.scanner.newestCodexFile.flatMap { Limits.codex(latestFile: $0) }
+            lim[.codex] = Limits.codex(self.scanner.codexLogs)
             lim[.gemini] = Limits.antigravity()
             DispatchQueue.main.async {
                 // agy 응답을 기다리는 사이 상태줄이 새 값을 저장했을 수 있어 적용하는 순간에 읽는다
