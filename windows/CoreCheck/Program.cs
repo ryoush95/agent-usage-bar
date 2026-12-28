@@ -19,6 +19,7 @@ if (args.Length == 4 && args[0] == "--update")
         using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         var staged = await UpdateInstaller.DownloadAsync(http, args[1], args[2], null);
         UpdateInstaller.Replace(staged, args[3]);
+        UpdateInstaller.DeleteBackup(args[3]);
         await UpdateInstaller.CleanupAsync(args[3]);
         Console.WriteLine("ok");
         return 0;

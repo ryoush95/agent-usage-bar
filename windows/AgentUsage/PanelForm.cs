@@ -11,7 +11,8 @@ namespace AgentUsage.UI;
 sealed class PanelForm : Form
 {
     const float W = 360, Pad = 14, CardR = 10;
-    const TextFormatFlags TF = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+    const TextFormatFlags TF = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+                               TextFormatFlags.PreserveGraphicsTranslateTransform;   // 스크롤 이동을 글자에도 적용
 
     readonly UsageStore store;
     readonly Updater updater;
@@ -23,6 +24,9 @@ sealed class PanelForm : Form
     readonly List<(RectangleF R, Action Act)> hits = new();
     readonly Dictionary<(float, bool, string), Font> fonts = new();
     float contentHeight = 600;
+    Point anchor;           // 패널을 연 위치 (트레이 아이콘 근처)
+    int scroll, maxScroll;  // 화면보다 긴 패널의 스크롤 위치 (픽셀)
+    readonly System.Windows.Forms.Timer clock = new() { Interval = 30_000 };   // 열려 있는 동안 남은 시간 표시를 맞춘다
     bool dim;               // 로그가 없는 에이전트 카드는 흐리게
 
     // 차트 마우스 오버
@@ -49,6 +53,7 @@ sealed class PanelForm : Form
                  ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         store.Changed += OnDataChanged;
         updater.Changed += OnDataChanged;
+        clock.Tick += (_, _) => OnDataChanged();
     }
 
     void OnDataChanged() { if (Visible) Relayout(); }
@@ -80,18 +85,17 @@ sealed class PanelForm : Form
 
     // MARK: 표시
 
-    public void ShowNear(Point anchor)
+    public void ShowNear(Point at)
     {
+        anchor = at;
+        scroll = 0;
         T = Theme.Current();
         BackColor = T.Bg;
         if (!IsHandleCreated) CreateHandle();
         Measure();
-        var wa = Screen.FromPoint(anchor).WorkingArea;
-        var m = (int)(8 * K);
-        var x = Math.Clamp(anchor.X - Width / 2, wa.Left + m, wa.Right - Width - m);
-        var y = Math.Clamp(anchor.Y - Height - m, wa.Top + m, wa.Bottom - Height - m);
-        Location = new Point(x, y);
         Show();
+        Relayout();   // 배율이 다른 모니터로 옮겨졌을 수 있어 크기와 위치를 다시 맞춘다
+        clock.Start();
         // 트레이에서 연 창은 포커스를 못 받을 때가 있어, 바깥을 눌렀을 때 닫히도록 확실히 앞으로 가져온다
         SetForegroundWindow(Handle);
         Activate();
@@ -114,7 +118,19 @@ sealed class PanelForm : Form
         if (!Visible) return;
         hoverSlot = null;
         LastHidden = DateTime.Now;
+        clock.Stop();
         Hide();
+    }
+
+    /// <summary>Alt+F4 등으로 닫아도 폼을 없애지 않고 숨긴다 (트레이에서 같은 폼을 다시 연다)</summary>
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            HidePanel();
+        }
+        base.OnFormClosing(e);
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -127,14 +143,16 @@ sealed class PanelForm : Form
     void Measure()
     {
         using (var g = CreateGraphics()) Render(g, false);
-        var size = new Size((int)Math.Ceiling(W * K), (int)Math.Ceiling(contentHeight * K));
-        if (Size != size)
-        {
-            // 작업 표시줄 쪽(아래) 끝을 고정한 채 높이만 바꾼다
-            var bottom = Bottom;
-            Size = size;
-            if (Visible) Top = bottom - Height;
-        }
+        // 화면보다 길면 화면 높이에 맞추고 나머지는 스크롤로 본다
+        var wa = Screen.FromPoint(anchor).WorkingArea;
+        var m = (int)(8 * K);
+        var full = (int)Math.Ceiling(contentHeight * K);
+        var size = new Size((int)Math.Ceiling(W * K), Math.Min(full, Math.Max(1, wa.Height - m * 2)));
+        maxScroll = full - size.Height;
+        scroll = Math.Clamp(scroll, 0, maxScroll);
+        var x = Math.Max(wa.Left + m, Math.Min(anchor.X - size.Width / 2, wa.Right - size.Width - m));
+        var y = Math.Max(wa.Top + m, Math.Min(anchor.Y - size.Height - m, wa.Bottom - size.Height - m));
+        Bounds = new Rectangle(new Point(x, y), size);
     }
 
     void Relayout()
@@ -233,7 +251,18 @@ sealed class PanelForm : Form
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(T.Bg);
+        g.TranslateTransform(0, -scroll);
         Render(g, true);
+        g.ResetTransform();
+        if (maxScroll > 0)
+        {
+            // 스크롤 위치 표시
+            var h = (float)Height * Height / (Height + maxScroll);
+            var y = (Height - h) * scroll / maxScroll;
+            using var path = RoundPath(new RectangleF(Width - 5 * K, y + 2 * K, 3 * K, h - 4 * K), 1.5f * K);
+            using var b = new SolidBrush(T.Tertiary);
+            g.FillPath(b, path);
+        }
     }
 
     string PeriodTitle => period switch
@@ -487,7 +516,7 @@ sealed class PanelForm : Form
         var slotW = chartPlot.Width / chartSlots;
         var cx = chartPlot.X + (slot + 0.5f) * slotW;
         var x = Math.Clamp(cx - w / 2, 4, W - w - 4);
-        var y = chartPlot.Y + 2;
+        var y = Math.Max(chartPlot.Y + 2, scroll / K + 4);   // 위쪽이 스크롤로 가려져도 화면 안에 보이게
         var r = new RectangleF(x, y, w, h);
 
         using (var shadow = RoundPath(Px(new RectangleF(x, y + 2, w, h)), 7 * K))
@@ -643,7 +672,17 @@ sealed class PanelForm : Form
 
     // MARK: 마우스
 
-    PointF Logical(Point p) => new(p.X / K, p.Y / K);
+    PointF Logical(Point p) => new(p.X / K, (p.Y + scroll) / K);
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        var to = Math.Clamp(scroll - (int)(e.Delta / 120f * 48 * K), 0, maxScroll);
+        if (to == scroll) return;
+        scroll = to;
+        hoverSlot = null;
+        Invalidate();
+    }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
@@ -679,7 +718,7 @@ sealed class PanelForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) ClearFonts();
+        if (disposing) { clock.Dispose(); ClearFonts(); }
         base.Dispose(disposing);
     }
 }
