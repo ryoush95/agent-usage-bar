@@ -42,40 +42,120 @@ public static class Limits
 
     // Antigravity — `agy usage --json`
 
-    public static string? FindAgy()
+    /// <summary>후보 전체를 합친 제한 시간</summary>
+    const int AgyTimeoutMs = 30_000;
+    /// <summary>후보 하나의 제한 시간. 앞 후보가 멈춰도 뒤 후보를 시도할 시간을 남긴다</summary>
+    const int AgyCandidateTimeoutMs = 10_000;
+    /// <summary>마지막으로 성공한 agy 경로 (UsageStore.Refresh는 한 번에 하나만 돈다)</summary>
+    static string? lastAgy;
+
+    static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    static bool IsBatch(string path) => OperatingSystem.IsWindows() &&
+        (path.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>경로 중간의 폴더 링크(정션 포함)까지 모두 푼 실제 경로. 풀 수 없으면 원래 경로</summary>
+    static string RealPath(string path)
+    {
+        try { return Resolve(path, 0); } catch { return path; }
+
+        static string Resolve(string path, int depth)
+        {
+            if (depth > 32) throw new IOException("링크가 너무 깊음");
+            var cur = Path.GetPathRoot(path) ?? "";
+            foreach (var part in path[cur.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            {
+                cur = Path.Combine(cur, part);
+                FileSystemInfo info = Directory.Exists(cur) ? new DirectoryInfo(cur) : new FileInfo(cur);
+                if (info.ResolveLinkTarget(false) is { } target) cur = Resolve(Path.GetFullPath(target.FullName), depth + 1);
+            }
+            return cur;
+        }
+    }
+
+    /// <summary>agy 후보를 하나씩 찾아 돌려준다 (앞 후보가 성공하면 뒤쪽 경로는 확인하지 않는다)</summary>
+    public static IEnumerable<string> FindAgyCandidates()
     {
         var home = LogScanner.Home;
-        var names = OperatingSystem.IsWindows() ? new[] { "agy.exe", "agy.cmd", "agy.bat" } : new[] { "agy" };
-        var dirs = new List<string>
-        {
-            Path.Combine(home, ".local", "bin"),
-            Path.Combine(home, ".gemini", "bin"),
-        };
+        // PATH에 등록된 실행 파일을 먼저 시도하고, 없으면 기본 설치 위치를 찾는다
+        var dirs = new List<string>();
+        dirs.AddRange((Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         if (OperatingSystem.IsWindows())
         {
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            dirs.Add(Path.Combine(local, "agy", "bin"));
             dirs.Add(Path.Combine(local, "Programs", "agy"));
             dirs.Add(Path.Combine(local, "Programs", "Antigravity", "bin"));
+            dirs.Add(Path.Combine(home, ".local", "bin"));
+            dirs.Add(Path.Combine(home, ".gemini", "bin"));
             dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm"));
         }
         else
         {
+            dirs.Add(Path.Combine(home, ".local", "bin"));
             dirs.Add("/opt/homebrew/bin");
             dirs.Add("/usr/local/bin");
+            dirs.Add(Path.Combine(home, ".gemini", "bin"));
         }
-        dirs.AddRange((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
-        foreach (var d in dirs)
-            foreach (var n in names)
+        // Windows는 모든 폴더에서 .exe를 먼저 찾고, 없거나 실패하면 .cmd/.bat를 찾는다
+        var passes = OperatingSystem.IsWindows()
+            ? new[] { new[] { "agy.exe" }, new[] { "agy.cmd", "agy.bat" } }
+            : new[] { new[] { "agy" } };
+        var seen = new HashSet<string>(PathComparer);   // 심볼릭 링크를 푼 실제 경로
+        foreach (var names in passes)
+            foreach (var rawDir in dirs)
             {
-                var p = Path.Combine(d, n);
-                if (File.Exists(p)) return p;
+                var d = rawDir.Trim().Trim('"');
+                // 상대 경로(. 포함)는 현재 폴더의 파일을 실행할 수 있어 정규화하기 전에 뺀다
+                if (!Path.IsPathFullyQualified(d)) continue;
+                foreach (var n in names)
+                {
+                    string p;
+                    try { p = Path.GetFullPath(Path.Combine(d, n)); }
+                    catch { continue; }
+                    // cmd.exe가 다르게 해석할 수 있는 문자가 든 경로의 배치 파일은 실행하지 않는다
+                    if (IsBatch(p) && p.IndexOfAny(CmdSpecial) >= 0) continue;
+                    if (File.Exists(p) && seen.Add(RealPath(p))) yield return p;
+                }
             }
-        return null;
     }
+
+    static readonly char[] CmdSpecial = { '&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n' };
+
+    public static string? FindAgy() => FindAgyCandidates().FirstOrDefault();
 
     public static List<LimitGroup>? Antigravity()
     {
-        if (FindAgy() is not { } bin || Run(bin, new[] { "usage", "--json" }, 30) is not { } outText) return null;
+        var deadline = Environment.TickCount64 + AgyTimeoutMs;
+        List<LimitGroup>? Try(string bin) => ParseAntigravity(Run(bin, new[] { "usage", "--json" },
+            Math.Min(deadline, Environment.TickCount64 + AgyCandidateTimeoutMs)));
+
+        string? failed = null;
+        if (lastAgy is { } cached)
+        {
+            if (Try(cached) is { } groups) return groups;
+            lastAgy = null;
+            failed = RealPath(cached);
+        }
+        // 구버전 agy가 남아 있을 수 있으므로 `usage --json`이 성공할 때까지 후보를 하나씩 찾아 시도한다
+        foreach (var bin in FindAgyCandidates())
+        {
+            if (Environment.TickCount64 >= deadline) break;
+            if (failed != null && PathComparer.Equals(RealPath(bin), failed)) continue;
+            if (Try(bin) is { } groups)
+            {
+                lastAgy = bin;
+                return groups;
+            }
+        }
+        return null;
+    }
+
+    static List<LimitGroup>? ParseAntigravity(string? outText)
+    {
+        if (outText == null) return null;
         try
         {
             using var doc = JsonDocument.Parse(outText);
@@ -89,7 +169,8 @@ public static class Limits
                 if (buckets.ValueKind == JsonValueKind.Array)
                     foreach (var b in buckets.EnumerateArray())
                     {
-                        if (b.Num("remaining_fraction") is not { } frac) continue;
+                        // 0~1 범위의 유한한 숫자만 받는다
+                        if (b.Num("remaining_fraction") is not { } frac || !double.IsFinite(frac) || frac is < 0 or > 1) continue;
                         windows.Add(new LimitWindow(WindowName(b.Str("window") ?? b.Str("name") ?? "?"), frac,
                             Parsers.Date(b.Get("reset_time"))));
                     }
@@ -98,7 +179,7 @@ public static class Limits
                 var name = (g.Str("name") ?? "").Replace(" Models", "").Replace(" models", "").Replace(" and ", "·");
                 result.Add(new LimitGroup(name == "Gemini" ? "Gemini 모델" : $"Antigravity의 {name} 모델", sorted));
             }
-            return result;
+            return result.Count > 0 ? result : null;
         }
         catch { return null; }
     }
@@ -197,7 +278,7 @@ public static class Limits
 
     // 공통
 
-    static string? Run(string tool, string[] args, int timeoutSec)
+    static string? Run(string tool, string[] args, long deadline)
     {
         var psi = new ProcessStartInfo
         {
@@ -207,21 +288,27 @@ public static class Limits
             CreateNoWindow = true,   // Windows에서 콘솔 창이 번쩍이지 않게
             StandardOutputEncoding = System.Text.Encoding.UTF8,
         };
-        if (OperatingSystem.IsWindows() && (tool.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || tool.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)))
+        if (IsBatch(tool))
         {
-            psi.FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
-            psi.ArgumentList.Add("/c");
-            psi.ArgumentList.Add(tool);
+            // /s: 바깥 따옴표만 벗기므로 공백·괄호가 든 경로도 그대로 실행된다. /d: AutoRun 무시, /v:off: ! 확장 끔
+            // 환경 변수나 PATH로 다른 cmd.exe가 실행되지 않게 시스템 폴더의 절대 경로를 쓴다
+            psi.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            psi.Arguments = $"/d /v:off /s /c \"\"{tool}\" {string.Join(' ', args)}\"";
         }
-        else psi.FileName = tool;
-        foreach (var a in args) psi.ArgumentList.Add(a);
+        else
+        {
+            psi.FileName = tool;
+            foreach (var a in args) psi.ArgumentList.Add(a);
+        }
         try
         {
             using var p = Process.Start(psi);
             if (p == null) return null;
             var outTask = p.StandardOutput.ReadToEndAsync();
             _ = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(timeoutSec * 1000))
+            int Left() => (int)Math.Max(0, deadline - Environment.TickCount64);
+            // 프로세스가 종료되는 것과 출력이 끝나는 것 모두 제한 시간 안에서만 기다린다
+            if (!p.WaitForExit(Left()) || !outTask.Wait(Left()))
             {
                 try { p.Kill(true); } catch { }
                 return null;
