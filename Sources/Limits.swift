@@ -3,9 +3,11 @@ import Foundation
 /// 한도 구간 하나 (예: 5시간 한도 92% 남음)
 struct LimitWindow: Identifiable {
     let name: String
-    /// 남은 비율 0...1
-    let remaining: Double
+    /// 마지막으로 읽은 남은 비율 0...1
+    let lastRemaining: Double
     let resetsAt: Date?
+    /// 남은 비율 0...1. 읽은 뒤에 초기화 시각이 지났다면 한도가 다시 찼다
+    var remaining: Double { (resetsAt.map { $0 <= Date() } ?? false) ? 1 : lastRemaining }
     var id: String { name }
 }
 
@@ -47,7 +49,7 @@ enum Limits {
             let windows = (g["buckets"] as? [[String: Any]] ?? []).compactMap { b -> LimitWindow? in
                 guard let frac = (b["remaining_fraction"] as? NSNumber)?.doubleValue else { return nil }
                 return LimitWindow(name: windowName(b["window"] as? String ?? b["name"] as? String ?? "?"),
-                                   remaining: frac, resetsAt: Parsers.date(b["reset_time"]))
+                                   lastRemaining: frac, resetsAt: Parsers.date(b["reset_time"]))
             }
             guard !windows.isEmpty else { return nil }
             let sorted = windows.sorted { ($0.name == "5시간" ? 0 : 1) < ($1.name == "5시간" ? 0 : 1) }
@@ -74,10 +76,8 @@ enum Limits {
                 var reset: Date?
                 if let at = (w["resets_at"] as? NSNumber)?.doubleValue { reset = Date(timeIntervalSince1970: at) }
                 else if let secs = (w["resets_in_seconds"] as? NSNumber)?.doubleValue { reset = logged.addingTimeInterval(secs) }
-                // 기록 이후 초기화 시각이 지났다면 한도가 다시 찼다
-                let remaining = (reset.map { $0 < Date() } ?? false) ? 1 : max(0, 1 - used / 100)
                 return LimitWindow(name: windowName(key, minutes: (w["window_minutes"] as? NSNumber)?.intValue),
-                                   remaining: remaining, resetsAt: reset)
+                                   lastRemaining: max(0, 1 - used / 100), resetsAt: reset)
             }
             return windows.isEmpty ? nil : [LimitGroup(label: nil, windows: windows)]
         }
@@ -97,8 +97,7 @@ enum Limits {
                   let used = (w["used_percentage"] as? NSNumber)?.doubleValue else { return nil }
             var reset = Parsers.date(w["resets_at"])
             if reset == nil, let at = (w["resets_at"] as? NSNumber)?.doubleValue { reset = Date(timeIntervalSince1970: at) }
-            let remaining = (reset.map { $0 < Date() } ?? false) ? 1 : max(0, 1 - used / 100)
-            return LimitWindow(name: windowName(key), remaining: remaining, resetsAt: reset)
+            return LimitWindow(name: windowName(key), lastRemaining: max(0, 1 - used / 100), resetsAt: reset)
         }
         return windows.isEmpty ? nil : [LimitGroup(label: nil, windows: windows)]
     }

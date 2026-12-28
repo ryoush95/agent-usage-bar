@@ -16,9 +16,10 @@ enum Parsers {
 
     static func int(_ any: Any?) -> Int { (any as? NSNumber)?.intValue ?? 0 }
 
-    private static func forEachJSONLine(_ url: URL, mustContain: String, _ body: ([String: Any]) -> Void) {
-        guard let data = try? Data(contentsOf: url),
-              let text = String(data: data, encoding: .utf8) else { return }
+    private static func forEachJSONLine(_ url: URL, mustContain: String, _ body: ([String: Any]) -> Void) throws {
+        // 읽지 못하면 오류를 그대로 올려 스캐너가 빈 기록으로 캐시하지 않게 한다.
+        // 쓰는 중이라 끝 글자가 잘려 있어도 나머지 줄은 읽는다.
+        let text = String(decoding: try Data(contentsOf: url), as: UTF8.self)
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
             guard line.contains(mustContain),
                   let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
@@ -29,10 +30,10 @@ enum Parsers {
 
     // MARK: Claude Code — ~/.claude/projects/<프로젝트>/<세션>.jsonl
 
-    static func claude(_ url: URL) -> [UsageRecord] {
+    static func claude(_ url: URL) throws -> [UsageRecord] {
         var out: [UsageRecord] = []
         let fileSession = url.deletingPathExtension().lastPathComponent
-        forEachJSONLine(url, mustContain: "\"usage\"") { obj in
+        try forEachJSONLine(url, mustContain: "\"usage\"") { obj in
             guard (obj["type"] as? String) == "assistant",
                   let msg = obj["message"] as? [String: Any],
                   let u = msg["usage"] as? [String: Any],
@@ -57,14 +58,14 @@ enum Parsers {
     // MARK: Codex CLI — ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
     // token_count 이벤트의 누적값(total_token_usage) 차이로 호출별 사용량을 계산
 
-    static func codex(_ url: URL) -> [UsageRecord] {
+    static func codex(_ url: URL) throws -> [UsageRecord] {
         var out: [UsageRecord] = []
         var model = "unknown"
         var session = url.deletingPathExtension().lastPathComponent
         var prev: [String: Int]?
         let fields = ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"]
 
-        forEachJSONLine(url, mustContain: "\"type\"") { obj in
+        try forEachJSONLine(url, mustContain: "\"type\"") { obj in
             let payload = obj["payload"] as? [String: Any] ?? [:]
             switch obj["type"] as? String {
             case "session_meta":
@@ -101,9 +102,9 @@ enum Parsers {
 
     // MARK: Gemini CLI — ~/.gemini/tmp/<프로젝트해시>/chats/session-*.json
 
-    static func gemini(_ url: URL) -> [UsageRecord] {
-        guard let data = try? Data(contentsOf: url),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+    static func gemini(_ url: URL) throws -> [UsageRecord] {
+        let data = try Data(contentsOf: url)
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let messages = obj["messages"] as? [[String: Any]] else { return [] }
         let session = obj["sessionId"] as? String ?? url.deletingPathExtension().lastPathComponent
         var out: [UsageRecord] = []
@@ -137,7 +138,7 @@ final class LogScanner {
         let roots: [URL]
         let ext: String
         let pathMustContain: String?
-        let parse: (URL) -> [UsageRecord]
+        let parse: (URL) throws -> [UsageRecord]
     }
 
     private var sources: [Source] {
@@ -199,10 +200,12 @@ final class LogScanner {
                     guard seenPaths.insert(path).inserted else { continue }
                     if let c = cache[path], c.mtime == mtime, c.size == size {
                         all += c.records
-                    } else {
-                        let recs = src.parse(url)
+                    } else if let recs = try? src.parse(url) {
                         cache[path] = Cached(mtime: mtime, size: size, records: recs)
                         all += recs
+                    } else if let c = cache[path] {
+                        // 잠깐 읽지 못한 파일: 지난 기록을 그대로 쓰고 다음 갱신 때 다시 읽는다
+                        all += c.records
                     }
                 }
             }

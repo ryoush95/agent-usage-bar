@@ -63,12 +63,12 @@ extension Parsers {
     //    1.19 = 모델 ID, 1.20 = key/value 목록 (last_step_index)
     //  steps.metadata(protobuf) 1.1 = 해당 step 생성 시각(Unix 초)
 
-    static func antigravity(_ url: URL) -> [UsageRecord] {
-        guard let db = openReadOnly(url) else { return [] }
+    static func antigravity(_ url: URL) throws -> [UsageRecord] {
+        guard let db = openReadOnly(url) else { throw CocoaError(.fileReadUnknown) }
         defer { sqlite3_close(db) }
 
         var stepTime: [Int: Date] = [:]
-        query(db, "SELECT idx, metadata FROM steps") { idx, blob in
+        try query(db, "SELECT idx, metadata FROM steps") { idx, blob in
             if let m = PB.parse(blob[...]), let c = PB.sub(m, 1) {
                 let secs = PB.int(c, 1)
                 if secs > 0 { stepTime[idx] = Date(timeIntervalSince1970: TimeInterval(secs)) }
@@ -78,7 +78,7 @@ extension Parsers {
         let session = url.deletingPathExtension().lastPathComponent
         let fallback = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
         var out: [UsageRecord] = []
-        query(db, "SELECT idx, data FROM gen_metadata") { _, blob in
+        try query(db, "SELECT idx, data FROM gen_metadata") { _, blob in
             guard let top = PB.parse(blob[...]), let gen = PB.sub(top, 1), let u = PB.sub(gen, 4) else { return }
             let input = PB.int(u, 2), output = PB.int(u, 3), cached = PB.int(u, 5)
             guard input + output + cached > 0 else { return }
@@ -101,12 +101,15 @@ extension Parsers {
     /// 끝난 대화(-shm 없음)는 immutable 모드로 연다. 어느 쪽도 파일을 쓰지 않는다.
     private static func openReadOnly(_ url: URL) -> OpaquePointer? {
         var db: OpaquePointer?
-        if sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
-           sqlite3_exec(db, "SELECT 1 FROM gen_metadata LIMIT 1", nil, nil, nil) == SQLITE_OK {
+        var rc = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil)
+        if rc == SQLITE_OK {
             sqlite3_busy_timeout(db, 500)
-            return db
+            rc = sqlite3_exec(db, "SELECT 1 FROM gen_metadata LIMIT 1", nil, nil, nil)
+            if rc == SQLITE_OK { return db }
         }
         sqlite3_close(db); db = nil
+        // 잠겨 있을 때 immutable 로 열면 WAL의 최신 기록이 빠지므로 이번에는 실패로 둔다
+        if rc & 0xff == SQLITE_BUSY || rc & 0xff == SQLITE_LOCKED { return nil }
         let uri = url.absoluteString + "?immutable=1"
         if sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK {
             return db
@@ -115,15 +118,20 @@ extension Parsers {
         return nil
     }
 
-    private static func query(_ db: OpaquePointer?, _ sql: String, _ row: (Int, [UInt8]) -> Void) {
+    private static func query(_ db: OpaquePointer?, _ sql: String, _ row: (Int, [UInt8]) -> Void) throws {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        var rc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        if rc == SQLITE_ERROR { return }   // 테이블이 없는 형식
+        guard rc == SQLITE_OK else { throw CocoaError(.fileReadUnknown) }
         defer { sqlite3_finalize(stmt) }
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        while true {
+            rc = sqlite3_step(stmt)
+            guard rc == SQLITE_ROW else { break }
             let idx = Int(sqlite3_column_int64(stmt, 0))
             let n = Int(sqlite3_column_bytes(stmt, 1))
             guard n > 0, let p = sqlite3_column_blob(stmt, 1) else { continue }
             row(idx, Array(UnsafeRawBufferPointer(start: p, count: n)))
         }
+        guard rc == SQLITE_DONE else { throw CocoaError(.fileReadUnknown) }
     }
 }

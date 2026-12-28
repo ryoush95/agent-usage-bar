@@ -83,9 +83,17 @@ public sealed class LogScanner
                         all.AddRange(c.Records);
                     else
                     {
-                        var recs = src.Parse(path);
-                        cache[path] = new Cached(mtime, size, recs);
-                        all.AddRange(recs);
+                        try
+                        {
+                            var recs = src.Parse(path);
+                            cache[path] = new Cached(mtime, size, recs);
+                            all.AddRange(recs);
+                        }
+                        catch
+                        {
+                            // 잠깐 잠긴 파일: 지난 기록을 그대로 쓰고 다음 갱신 때 다시 읽는다
+                            if (c != null) all.AddRange(c.Records);
+                        }
                     }
                 }
             }

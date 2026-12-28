@@ -14,6 +14,13 @@ if let rl = obj["rate_limits"] as? [String: Any], !rl.isEmpty {
     let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/agent-usage")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let file = dir.appendingPathComponent("rate-limits.json")
+    // 여러 창이 동시에 실행돼도 서로 덮어쓰지 않게 읽기부터 저장까지 한 번에 하나만 한다 (최대 2초 대기)
+    let lock = open(dir.appendingPathComponent("rate-limits.lock").path, O_CREAT | O_RDWR, 0o600)
+    var locked = false
+    for _ in 0..<200 where lock >= 0 && !locked {
+        locked = flock(lock, LOCK_EX | LOCK_NB) == 0
+        if !locked { usleep(10_000) }
+    }
     // Claude Code 창마다 마지막으로 받은 값을 들고 있어서, 쉬고 있던 창이 오래된 값을 보낼 수 있다.
     // 같은 구간(초기화 시각 같음)에서는 사용률이 줄지 않으므로 더 큰 값을, 더 나중 구간이면 새 값을 남긴다.
     var merged = ((try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
@@ -25,9 +32,10 @@ if let rl = obj["rate_limits"] as? [String: Any], !rl.isEmpty {
             merged[key] = new
         }
     }
-    if let data = try? JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys]) {
+    if locked, let data = try? JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys]) {
         try? data.write(to: file, options: .atomic)
     }
+    if lock >= 0 { close(lock) }   // 잠금도 함께 풀린다
     let left = [("five_hour", "5h"), ("seven_day", "7d")].compactMap { key, label -> String? in
         guard let used = num(merged[key], "used_percentage") else { return nil }
         // 초기화 시각이 지났으면 다시 100%

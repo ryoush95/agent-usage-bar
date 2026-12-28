@@ -69,7 +69,6 @@ sealed class UsageStore : IDisposable
             {
                 recs = scanner.Scan(since);
                 found = scanner.FoundAgents;
-                if (Core.Limits.Claude() is { } c) lim[Agent.Claude] = c;
                 if (scanner.NewestCodexFile is { } f && Core.Limits.Codex(f) is { } x) lim[Agent.Codex] = x;
                 if (Core.Limits.Antigravity() is { } g) lim[Agent.Gemini] = g;
             }
@@ -80,6 +79,8 @@ sealed class UsageStore : IDisposable
                 {
                     Records = recs;
                     Installed = found ?? new();
+                    // agy 응답을 기다리는 사이 상태줄이 새 값을 저장했을 수 있어 적용하는 순간에 읽는다
+                    if (Core.Limits.Claude() is { } c) lim[Agent.Claude] = c;
                     Limits = lim;
                     LastUpdated = DateTime.Now;
                 }

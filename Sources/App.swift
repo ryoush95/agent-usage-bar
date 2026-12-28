@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import Charts
 import ServiceManagement
 
@@ -97,10 +98,11 @@ final class UsageStore: ObservableObject {
             let recs = self.scanner.scan(since: since)
             let found = self.scanner.foundAgents
             var lim: [Agent: [LimitGroup]] = [:]
-            lim[.claude] = Limits.claude()
             lim[.codex] = self.scanner.newestCodexFile.flatMap { Limits.codex(latestFile: $0) }
             lim[.gemini] = Limits.antigravity()
             DispatchQueue.main.async {
+                // agy 응답을 기다리는 사이 상태줄이 새 값을 저장했을 수 있어 적용하는 순간에 읽는다
+                lim[.claude] = Limits.claude()
                 self.limits = lim
                 self.records = recs
                 self.installed = found
@@ -183,6 +185,9 @@ struct UsagePanel: View {
     @ObservedObject var updater: Updater
     @Environment(\.colorScheme) private var colorScheme
     @State private var period: Period = .today
+    /// 패널을 열 때와 30초마다 바뀌어, 저장된 값으로 남은 시간·잔량 표시만 다시 계산하게 한다 (로그는 읽지 않음)
+    @State private var now = Date()
+    private static let clock = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private var periodTitle: String {
@@ -373,7 +378,9 @@ struct UsagePanel: View {
         .padding(.top, 11)
         .padding(.bottom, 10)
         .frame(width: 356)
-        .onAppear { store.refresh() }   // 패널을 열 때마다 최신 값으로
+        .environment(\.panelNow, now)
+        .onAppear { now = Date() }
+        .onReceive(Self.clock) { now = $0 }
     }
 }
 
@@ -606,9 +613,18 @@ struct UpdateBanner: View {
     }
 }
 
+private struct PanelNowKey: EnvironmentKey { static let defaultValue = Date() }
+extension EnvironmentValues {
+    var panelNow: Date {
+        get { self[PanelNowKey.self] }
+        set { self[PanelNowKey.self] = newValue }
+    }
+}
+
 struct LimitBar: View {
     let window: LimitWindow
     let color: Color
+    @Environment(\.panelNow) private var now   // 바뀌면 다시 그린다
     @Environment(\.colorScheme) private var colorScheme
 
     private var pct: Int {
@@ -620,6 +636,7 @@ struct LimitBar: View {
     }
 
     var body: some View {
+        let _ = now
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(window.name)

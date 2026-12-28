@@ -108,6 +108,7 @@ enum Fmt {
 
     /// 초기화까지 남은 시간 (예: "4시간 18분", "6일 3시간")
     static func until(_ date: Date) -> String {
+        if date <= Date() { return "초기화됨" }
         let mins = Int(date.timeIntervalSinceNow / 60)
         if mins <= 0 { return "곧 초기화" }
         let d = mins / 1440, h = (mins % 1440) / 60, m = mins % 60

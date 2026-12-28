@@ -43,9 +43,8 @@ public static partial class Parsers
 
     static IEnumerable<JsonElement> JsonLines(string path, string mustContain)
     {
-        string text;
-        try { text = ReadShared(path); } catch { yield break; }
-        foreach (var raw in text.Split('\n'))
+        // 읽지 못하면 예외를 그대로 올려 스캐너가 빈 기록으로 캐시하지 않게 한다
+        foreach (var raw in ReadShared(path).Split('\n'))
         {
             var line = raw.TrimEnd('\r');
             if (line.Length == 0 || !line.Contains(mustContain, StringComparison.Ordinal)) continue;
@@ -148,7 +147,8 @@ public static partial class Parsers
     {
         var outList = new List<UsageRecord>();
         JsonElement obj;
-        try { using var doc = JsonDocument.Parse(ReadShared(path)); obj = doc.RootElement.Clone(); }
+        var text = ReadShared(path);
+        try { using var doc = JsonDocument.Parse(text); obj = doc.RootElement.Clone(); }
         catch { return outList; }
         var messages = obj.Get("messages");
         if (messages.ValueKind != JsonValueKind.Array) return outList;

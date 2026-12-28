@@ -4,8 +4,11 @@ using System.Text.Json;
 namespace AgentUsage.Core;
 
 /// <summary>한도 구간 하나 (예: 5시간 한도 92% 남음)</summary>
-public sealed record LimitWindow(string Name, double Remaining, DateTime? ResetsAt)
+public sealed record LimitWindow(string Name, double LastRemaining, DateTime? ResetsAt)
 {
+    /// <summary>남은 비율 0~1. 읽은 뒤에 초기화 시각이 지났다면 한도가 다시 찼다</summary>
+    public double Remaining => ResetsAt is { } r && r <= DateTime.Now ? 1 : LastRemaining;
+
     /// <summary>agy가 내림한 값을 보여주므로 맞춰서 내림</summary>
     public int Percent => (int)Math.Floor(Remaining * 100 + 1e-9);
 }
@@ -126,8 +129,7 @@ public static class Limits
                     DateTime? reset = null;
                     if (w.Num("resets_at") is { } at) reset = DateTimeOffset.FromUnixTimeMilliseconds((long)(at * 1000)).LocalDateTime;
                     else if (w.Num("resets_in_seconds") is { } secs) reset = logged.AddSeconds(secs);
-                    // 기록 이후 초기화 시각이 지났다면 한도가 다시 찼다
-                    var remaining = reset is { } r && r < DateTime.Now ? 1 : Math.Max(0, 1 - used / 100);
+                    var remaining = Math.Max(0, 1 - used / 100);
                     windows.Add(new LimitWindow(WindowName(key, (int?)w.Num("window_minutes")), remaining, reset));
                 }
                 return windows.Count == 0 ? null : new() { new LimitGroup(null, windows) };
@@ -154,7 +156,7 @@ public static class Limits
             {
                 if (prop.Value.Num("used_percentage") is not { } used) continue;
                 var reset = FromEpochOrIso(prop.Value.Get("resets_at"));
-                var remaining = reset is { } r && r < DateTime.Now ? 1 : Math.Max(0, 1 - used / 100);
+                var remaining = Math.Max(0, 1 - used / 100);
                 windows.Add(new LimitWindow(WindowName(prop.Name), remaining, reset));
             }
             return windows.Count == 0 ? null : new() { new LimitGroup(null, windows) };

@@ -95,7 +95,6 @@ sealed class PanelForm : Form
         // 트레이에서 연 창은 포커스를 못 받을 때가 있어, 바깥을 눌렀을 때 닫히도록 확실히 앞으로 가져온다
         SetForegroundWindow(Handle);
         Activate();
-        store.Refresh();   // 패널을 열 때마다 최신 값으로
     }
 
     protected override void OnDeactivate(EventArgs e)

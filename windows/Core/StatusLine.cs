@@ -47,6 +47,10 @@ public static class StatusLine
             var file = Path.Combine(dir, "rate-limits.json");
             // Claude Code 창마다 마지막으로 받은 값을 들고 있어서, 쉬고 있던 창이 오래된 값을 보낼 수 있다.
             // 같은 구간(초기화 시각 같음)에서는 사용률이 줄지 않으므로 더 큰 값을, 더 나중 구간이면 새 값을 남긴다.
+            // 여러 창이 동시에 실행돼도 서로 덮어쓰지 않게 읽기부터 저장까지 한 번에 하나만 한다.
+            using var mutex = new Mutex(false, @"Local\AgentUsage.RateLimits");
+            bool locked;
+            try { locked = mutex.WaitOne(2000); } catch (AbandonedMutexException) { locked = true; }
             JsonObject merged;
             try { merged = JsonNode.Parse(File.ReadAllText(file)) as JsonObject ?? new(); } catch { merged = new(); }
             foreach (var (key, newNode) in rl.ToList())
@@ -60,13 +64,17 @@ public static class StatusLine
             }
             var sorted = new JsonObject();
             foreach (var kv in merged.OrderBy(kv => kv.Key, StringComparer.Ordinal)) sorted[kv.Key] = kv.Value?.DeepClone();
-            try
+            if (locked)
             {
-                var tmp = file + ".tmp";
-                File.WriteAllText(tmp, sorted.ToJsonString(), new UTF8Encoding(false));
-                File.Move(tmp, file, true);
+                try
+                {
+                    var tmp = file + ".tmp";
+                    File.WriteAllText(tmp, sorted.ToJsonString(), new UTF8Encoding(false));
+                    File.Move(tmp, file, true);
+                }
+                catch { }
+                finally { mutex.ReleaseMutex(); }
             }
-            catch { }
 
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
             var left = new List<string>();

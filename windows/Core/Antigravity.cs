@@ -85,7 +85,7 @@ public static class PB
 static class Sqlite
 {
     const string Lib = "sqlite3";
-    public const int OK = 0, ROW = 100;
+    public const int OK = 0, ERROR = 1, BUSY = 5, LOCKED = 6, ROW = 100, DONE = 101;
     public const int OPEN_READONLY = 0x1, OPEN_URI = 0x40;
 
     static Sqlite()
@@ -128,9 +128,8 @@ public static partial class Parsers
     public static List<UsageRecord> Antigravity(string path)
     {
         var outList = new List<UsageRecord>();
-        IntPtr db;
-        try { db = OpenReadOnly(path); } catch { return outList; }   // SQLite를 못 불러온 경우
-        if (db == IntPtr.Zero) return outList;
+        var db = OpenReadOnly(path);
+        if (db == IntPtr.Zero) throw new IOException("SQLite 파일을 열 수 없음");
         try
         {
             var stepTime = new Dictionary<long, DateTime>();
@@ -169,13 +168,16 @@ public static partial class Parsers
     static IntPtr OpenReadOnly(string path)
     {
         Sqlite.Init();
-        if (Sqlite.sqlite3_open_v2(Sqlite.Z(path), out var db, Sqlite.OPEN_READONLY, IntPtr.Zero) == Sqlite.OK &&
-            Sqlite.sqlite3_exec(db, Sqlite.Z("SELECT 1 FROM gen_metadata LIMIT 1"), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) == Sqlite.OK)
+        var rc = Sqlite.sqlite3_open_v2(Sqlite.Z(path), out var db, Sqlite.OPEN_READONLY, IntPtr.Zero);
+        if (rc == Sqlite.OK)
         {
             Sqlite.sqlite3_busy_timeout(db, 500);
-            return db;
+            rc = Sqlite.sqlite3_exec(db, Sqlite.Z("SELECT 1 FROM gen_metadata LIMIT 1"), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (rc == Sqlite.OK) return db;
         }
         Sqlite.sqlite3_close(db);
+        // 잠겨 있을 때 immutable 로 열면 WAL의 최신 기록이 빠지므로 이번에는 실패로 둔다
+        if ((rc & 0xff) is Sqlite.BUSY or Sqlite.LOCKED) return IntPtr.Zero;
         var uri = new Uri(Path.GetFullPath(path)).AbsoluteUri + "?immutable=1";
         if (Sqlite.sqlite3_open_v2(Sqlite.Z(uri), out db, Sqlite.OPEN_READONLY | Sqlite.OPEN_URI, IntPtr.Zero) == Sqlite.OK)
             return db;
@@ -186,10 +188,12 @@ public static partial class Parsers
     static void Query(IntPtr db, string sql, Action<long, ArraySegment<byte>> row)
     {
         var sqlBytes = Sqlite.Z(sql);
-        if (Sqlite.sqlite3_prepare_v2(db, sqlBytes, -1, out var stmt, IntPtr.Zero) != Sqlite.OK) return;
+        var rc = Sqlite.sqlite3_prepare_v2(db, sqlBytes, -1, out var stmt, IntPtr.Zero);
+        if (rc == Sqlite.ERROR) return;   // 테이블이 없는 형식
+        if (rc != Sqlite.OK) throw new IOException($"SQLite 읽기 실패 ({rc})");
         try
         {
-            while (Sqlite.sqlite3_step(stmt) == Sqlite.ROW)
+            while ((rc = Sqlite.sqlite3_step(stmt)) == Sqlite.ROW)
             {
                 var idx = Sqlite.sqlite3_column_int64(stmt, 0);
                 var n = Sqlite.sqlite3_column_bytes(stmt, 1);
@@ -199,6 +203,7 @@ public static partial class Parsers
                 Marshal.Copy(p, bytes, 0, n);
                 row(idx, bytes);
             }
+            if (rc != Sqlite.DONE) throw new IOException($"SQLite 읽기 실패 ({rc})");
         }
         finally { Sqlite.sqlite3_finalize(stmt); }
     }

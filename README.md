@@ -51,7 +51,7 @@ PY
 - 앱을 `/Applications`가 아닌 곳에 두었다면 `command` 경로를 그 위치에 맞게 바꿉니다.
 
 ### 3. Gemini(Antigravity) 남은 한도
-- 따로 설정할 것은 없습니다. Antigravity CLI(`agy`)에 로그인되어 있으면 앱이 5분마다(그리고 패널을 열 때) `agy usage`로 한도를 읽어 옵니다.
+- 따로 설정할 것은 없습니다. Antigravity CLI(`agy`)에 로그인되어 있으면 앱이 5분마다 `agy usage`로 한도를 읽어 옵니다.
 - Gemini 카드의 **"Antigravity의 Claude·GPT 모델"**은 agy 안에서 Claude·GPT 모델을 쓸 때 줄어드는 Antigravity 쪽 한도입니다. Claude Code 한도와는 별개입니다.
 
 ### 4. Codex 남은 한도

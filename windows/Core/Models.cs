@@ -120,6 +120,7 @@ public static class Fmt
     /// <summary>초기화까지 남은 시간 (예: "4시간 18분", "6일 3시간")</summary>
     public static string Until(DateTime date)
     {
+        if (date <= DateTime.Now) return "초기화됨";
         var mins = (int)((date - DateTime.Now).TotalMinutes);
         if (mins <= 0) return "곧 초기화";
         int d = mins / 1440, h = mins % 1440 / 60, m = mins % 60;
