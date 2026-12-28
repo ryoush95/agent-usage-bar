@@ -6,7 +6,7 @@ namespace AgentUsage.Core;
 
 /// <summary>
 /// Claude Code 상태줄 명령: stdin으로 받은 세션 정보에서 rate_limits를
-/// ~/.claude/agent-usage/rate-limits.json 에 저장하고(트레이 앱이 읽음) 한 줄 상태를 출력한다.
+/// ~/.claude/agent-usage/rate-limits.json (CLAUDE_CONFIG_DIR이 있으면 그 폴더)에 저장하고(트레이 앱이 읽음) 한 줄 상태를 출력한다.
 /// </summary>
 public static class StatusLine
 {
@@ -39,7 +39,7 @@ public static class StatusLine
         catch { return null; }
 
         var parts = new List<string>();
-        if (obj["model"]?["display_name"] is JsonValue mv && mv.TryGetValue<string>(out var model)) parts.Add(model);
+        if (obj["model"] is JsonObject mo && mo["display_name"] is JsonValue mv && mv.TryGetValue<string>(out var model)) parts.Add(model);
 
         if (obj["rate_limits"] is JsonObject rl && rl.Count > 0)
         {
@@ -91,10 +91,10 @@ public static class StatusLine
     }
 }
 
-/// <summary>~/.claude/settings.json 에 상태줄 명령을 등록한다 (기존 파일은 백업)</summary>
+/// <summary>Claude Code의 settings.json 에 상태줄 명령을 등록한다 (기존 파일은 백업)</summary>
 public static class ClaudeSetup
 {
-    public static string SettingsFile => Path.Combine(LogScanner.Home, ".claude", "settings.json");
+    public static string SettingsFile => Path.Combine(Limits.ClaudeHome, "settings.json");
 
     /// <summary>Git Bash·cmd 어디서 실행돼도 되도록 슬래시 경로를 따옴표로 감싼다</summary>
     public static string CommandFor(string exePath) => $"\"{exePath.Replace('\\', '/')}\"";

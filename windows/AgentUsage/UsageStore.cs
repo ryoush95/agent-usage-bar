@@ -26,9 +26,7 @@ sealed class UsageStore : IDisposable
         debounce.Tick += (_, _) =>
         {
             debounce.Stop();
-            var lim = new Dictionary<Agent, List<LimitGroup>>(Limits);
-            if (Core.Limits.Claude() is { } c) lim[Agent.Claude] = c; else lim.Remove(Agent.Claude);
-            Limits = lim;
+            ApplyLimits(Limits);
             Changed?.Invoke();
         };
         WatchClaudeLimits();
@@ -54,6 +52,15 @@ sealed class UsageStore : IDisposable
         catch { watcher = null; }
     }
 
+    /// <summary>Claude 한도는 다른 조회를 기다리는 사이 상태줄이 새 값을 저장했을 수 있어 적용하는 순간에 읽는다</summary>
+    void ApplyLimits(Dictionary<Agent, List<LimitGroup>> from)
+    {
+        var lim = new Dictionary<Agent, List<LimitGroup>>(from);
+        if (Core.Limits.Claude() is { } c) lim[Agent.Claude] = c; else lim.Remove(Agent.Claude);
+        Limits = lim;
+    }
+
+    /// <summary>토큰 집계를 먼저 보여 주고, 외부 명령을 기다리는 한도는 조회가 끝나면 따로 반영한다</summary>
     public void Refresh()
     {
         if (IsLoading) return;
@@ -62,30 +69,32 @@ sealed class UsageStore : IDisposable
         var since = Period.Month.Start();
         Task.Run(() =>
         {
-            List<UsageRecord>? recs = null;
-            HashSet<Agent>? found = null;
-            var lim = new Dictionary<Agent, List<LimitGroup>>();
+            Dictionary<Agent, List<LimitGroup>>? lim = null;
             try
             {
-                recs = scanner.Scan(since);
-                found = scanner.FoundAgents;
+                var recs = scanner.Scan(since);
+                var found = scanner.FoundAgents;
+                ui.Post(_ =>
+                {
+                    Records = recs;
+                    Installed = found;
+                    LastUpdated = DateTime.Now;
+                    ApplyLimits(Limits);   // Codex·Gemini는 새 값이 올 때까지 지난 값을 둔다
+                    Changed?.Invoke();
+                }, null);
+
                 // 둘 다 외부 명령을 기다리므로 함께 실행한다
                 var codex = Task.Run(() => Core.Limits.Codex(scanner.CodexLogs));
-                if (Core.Limits.Antigravity() is { } g) lim[Agent.Gemini] = g;
-                if (codex.Result is { } x) lim[Agent.Codex] = x;
+                var gemini = Core.Limits.Antigravity();
+                var fresh = new Dictionary<Agent, List<LimitGroup>>();
+                if (gemini != null) fresh[Agent.Gemini] = gemini;
+                if (codex.Result is { } x) fresh[Agent.Codex] = x;
+                lim = fresh;
             }
             catch { }
             ui.Post(_ =>
             {
-                if (recs != null)
-                {
-                    Records = recs;
-                    Installed = found ?? new();
-                    // agy 응답을 기다리는 사이 상태줄이 새 값을 저장했을 수 있어 적용하는 순간에 읽는다
-                    if (Core.Limits.Claude() is { } c) lim[Agent.Claude] = c;
-                    Limits = lim;
-                    LastUpdated = DateTime.Now;
-                }
+                if (lim != null) ApplyLimits(lim);
                 IsLoading = false;
                 Changed?.Invoke();
             }, null);

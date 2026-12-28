@@ -106,7 +106,7 @@ Apple 개발자 인증서로 서명·공증하지 않은 앱이라 처음 열 �
 ## Windows 버전
 `windows/` 폴더에 있는 트레이 앱입니다. 작업 표시줄 알림 영역 아이콘을 누르면 macOS와 같은 내용의 패널이 뜹니다. 오른쪽 클릭 메뉴에는 새로고침, Claude Code 상태줄 등록, 로그인 시 실행, 종료가 있습니다.
 
-> ⚠️ macOS에서 Windows용으로 빌드만 했고, 실제 Windows PC에서는 아직 실행해 보지 않았습니다. 로그 읽기·한도·상태줄 로직은 macOS에서 같은 코드로 검증했지만, 화면(패널·트레이)은 Windows에서 확인이 필요합니다.
+> Windows 11(x64)에서 로그 읽기·남은 한도·상태줄 동작을 확인했습니다. Windows 10과 ARM용 Windows에서는 아직 실행해 보지 않았습니다.
 
 ### 설치
 1. `AgentUsage-windows-x64.zip`을 풀어서 `AgentUsage.exe`와 `agent-usage-statusline.exe`를 **같은 폴더**에 둡니다.
@@ -114,7 +114,7 @@ Apple 개발자 인증서로 서명·공증하지 않은 앱이라 처음 열 �
 2. `AgentUsage.exe`를 실행합니다. 서명하지 않은 앱이라 SmartScreen이 막으면 **추가 정보 → 실행**을 누르세요.
 3. 아이콘이 `^`(숨겨진 아이콘) 안에 들어가 있으면 작업 표시줄로 끌어내 두면 편합니다.
 4. Claude Code 남은 한도: 트레이 아이콘 오른쪽 클릭 → **Claude Code 상태줄 등록…** (또는 패널의 "Claude Code 상태줄 등록" 링크).
-   `%USERPROFILE%\.claude\settings.json`에 상태줄 명령이 등록되고, 원래 파일은 `settings.json.bak-날짜`로 백업됩니다. 등록한 뒤 Claude Code를 한 번 실행하면 한도가 나타납니다. 앱 폴더를 옮기면 다시 등록하세요.
+   `%USERPROFILE%\.claude\settings.json`에 상태줄 명령이 등록되고, 원래 파일은 `settings.json.bak-날짜`로 백업됩니다. 등록한 뒤 Claude Code를 한 번 실행하면 한도가 나타납니다. `CLAUDE_CONFIG_DIR`을 쓴다면 그 폴더의 `settings.json`에 등록되며, 앱도 같은 값을 읽도록 사용자 환경 변수로 설정해야 합니다. 앱 폴더를 옮기면 다시 등록하세요.
 5. Gemini(Antigravity)는 `agy`가, Codex는 `codex`가 PATH나 기본 설치 위치에 있고 로그인되어 있으면 따로 설정할 것이 없습니다.
 
 설치 프로그램이 따로 없어서 .NET을 설치하지 않아도 실행됩니다(.NET 포함 단일 exe, 약 63MB). 지우려면 폴더를 지우고, 로그인 시 실행을 켰다면 먼저 꺼 주세요.

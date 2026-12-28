@@ -22,5 +22,13 @@ COMMON=(-c Release -r "$RID" --self-contained true -p:PublishSingleFile=true
 "$DOTNET" publish StatusLine/StatusLine.csproj "${COMMON[@]}" -p:PublishTrimmed=true
 
 rm -f "$ZIP"
-(cd "$OUT" && zip -q -9 "$OLDPWD/$ZIP" AgentUsage.exe agent-usage-statusline.exe)
+if command -v zip >/dev/null; then
+  (cd "$OUT" && zip -q -9 "$OLDPWD/$ZIP" AgentUsage.exe agent-usage-statusline.exe)
+elif command -v powershell.exe >/dev/null; then
+  # Windows의 Git Bash에는 zip이 없다. 경로 변환이 필요 없게 상대 경로만 넘긴다
+  (cd "$OUT" && powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
+    "\$ErrorActionPreference='Stop'; Compress-Archive -Path AgentUsage.exe,agent-usage-statusline.exe -DestinationPath '../$(basename "$ZIP")' -CompressionLevel Optimal -Force")
+else
+  echo "zip 또는 powershell.exe가 필요합니다." >&2; exit 1
+fi
 ls -lh "$OUT"/*.exe "$ZIP"

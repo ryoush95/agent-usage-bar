@@ -36,9 +36,14 @@ sealed class Updater(Action exitApp)
         }
     }
 
-    /// <summary>테스트용: AGENTUSAGE_UPDATE_URL 로 릴리스 JSON 주소를 바꿀 수 있다</summary>
+    const string OfficialReleaseUrl = $"https://api.github.com/repos/{Repo}/releases/latest";
+#if DEBUG
+    /// <summary>테스트용(Debug 빌드만): AGENTUSAGE_UPDATE_URL 로 릴리스 JSON 주소를 바꿀 수 있다</summary>
     static string ReleaseUrl => Environment.GetEnvironmentVariable("AGENTUSAGE_UPDATE_URL") is { Length: > 0 } u
-        ? u : $"https://api.github.com/repos/{Repo}/releases/latest";
+        ? u : OfficialReleaseUrl;
+#else
+    static string ReleaseUrl => OfficialReleaseUrl;
+#endif
 
     void Set(Kind k) { State = k; Changed?.Invoke(); }
     void Fail(string message) { Error = message; Set(Kind.Failed); }

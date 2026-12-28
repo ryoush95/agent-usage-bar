@@ -52,6 +52,7 @@ public static class Limits
     const int AgyCandidateTimeoutMs = 10_000;
     /// <summary>마지막으로 성공한 agy 경로 (UsageStore.Refresh는 한 번에 하나만 돈다)</summary>
     static string? lastAgy;
+    static List<LimitGroup>? lastAgyGroups;
 
     static readonly StringComparer PathComparer =
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -136,12 +137,15 @@ public static class Limits
 
     public static string? FindAgy() => FindAgyCandidates().FirstOrDefault();
 
+    /// <summary>조회에 실패하면 마지막으로 성공한 한도를 돌려준다 (초기화 시각이 지난 값은 LimitWindow가 100%로 계산)</summary>
     public static List<LimitGroup>? Antigravity()
     {
         var deadline = Environment.TickCount64 + AgyTimeoutMs;
         // 구버전 agy가 남아 있을 수 있으므로 `usage --json`이 성공할 때까지 후보를 하나씩 찾아 시도한다
-        return TryCandidates(ref lastAgy, FindAgyCandidates(), deadline, bin => ParseAntigravity(
+        var groups = TryCandidates(ref lastAgy, FindAgyCandidates(), deadline, bin => ParseAntigravity(
             Run(bin, new[] { "usage", "--json" }, Math.Min(deadline, Environment.TickCount64 + AgyCandidateTimeoutMs))));
+        if (groups != null) lastAgyGroups = groups;
+        return lastAgyGroups;
     }
 
     /// <summary>마지막으로 성공한 경로를 먼저 시도하고, 실패하면 나머지 후보를 차례로 시도한다</summary>
@@ -415,7 +419,16 @@ public static class Limits
 
     // Claude Code — 상태줄 명령이 남긴 rate_limits 파일
 
-    public static string ClaudeDir => Path.Combine(LogScanner.Home, ".claude", "agent-usage");
+    /// <summary>
+    /// Claude Code 설정 폴더. CLAUDE_CONFIG_DIR(쉼표로 여러 개 가능)의 첫 절대 경로를 쓰고, 없으면 ~/.claude.
+    /// 상태줄 명령과 트레이 앱이 같은 곳을 보도록 설정 등록과 한도 파일 모두 이 값을 쓴다
+    /// </summary>
+    public static string ClaudeHome =>
+        (Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault(Path.IsPathFullyQualified)
+        ?? Path.Combine(LogScanner.Home, ".claude");
+    public static string ClaudeDir => Path.Combine(ClaudeHome, "agent-usage");
     public static string ClaudeFile => Path.Combine(ClaudeDir, "rate-limits.json");
 
     public static List<LimitGroup>? Claude()
