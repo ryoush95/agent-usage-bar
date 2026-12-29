@@ -69,7 +69,7 @@ enum ResetPlan {
         let who: String
         switch agent {
         case .claude: who = "Claude"
-        case .codex: who = "Codex"
+        case .codex: who = group.label.map { "Codex \($0)" } ?? "Codex"
         case .gemini: who = (group.label ?? "Gemini").replacingOccurrences(of: " 모델", with: "")
         }
         return "\(who) \(window.name)"

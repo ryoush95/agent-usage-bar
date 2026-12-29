@@ -124,6 +124,13 @@ enum Fmt {
         return f.string(from: date)
     }
 
+    static func shortDateTime(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ko_KR")
+        f.dateFormat = "M/d HH:mm"
+        return f.string(from: date)
+    }
+
     static func time(_ date: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ko_KR")

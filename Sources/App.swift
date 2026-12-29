@@ -22,13 +22,14 @@ struct AgentUsageApp: App {
                 }
             }
             let scanner = LogScanner(); _ = scanner.scan(since: Period.month.start())
-            let lim: [(Agent, [LimitGroup]?)] = [(.claude, Limits.claude()),
+            let lim: [(Agent, [LimitGroup]?)] = [(.claude, Limits.claude(Limits.claudeLive())),
                        (.codex, Limits.codex(scanner.codexLogs)),
                        (.gemini, Limits.antigravity())]
             print("[남은 한도]")
             for (a, groups) in lim {
                 guard let groups else { print("  \(a.rawValue): 정보 없음"); continue }
                 for g in groups {
+                    if let notice = g.notice { print("  \(a.rawValue)\(g.label.map { " / \($0)" } ?? ""): \(notice)") }
                     for w in g.windows {
                         print("  \(a.rawValue)\(g.label.map { " / \($0)" } ?? "") \(w.name): \(w.percent)% 남음, 초기화 \(w.resetsAt.map(Fmt.until) ?? "-")")
                     }
@@ -62,6 +63,12 @@ final class UsageStore: ObservableObject {
     private let queue = DispatchQueue(label: "agent-usage.scan", qos: .utility)
     private var timer: Timer?
 
+    /// 마지막으로 조회한 Claude 한도 (메인 스레드에서만 쓴다). 앱을 다시 켠 직후 조회 전이나 조회 실패 때 옛 상태줄 값으로 돌아가지 않게 저장해 둔다
+    private var claudeLive = UserDefaults.standard.data(forKey: "claudeLive").flatMap { try? JSONDecoder().decode(Limits.ClaudeLive.self, from: $0) } {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(claudeLive), forKey: "claudeLive") }
+    }
+    private var isReadingClaude = false
+    private let claudeQueue = DispatchQueue(label: "agent-usage.claude", qos: .utility)
     private var claudeWatcher: DispatchSourceFileSystemObject?
     private var pendingClaudeReload: DispatchWorkItem?
 
@@ -84,7 +91,7 @@ final class UsageStore: ObservableObject {
             guard let self else { return }
             // 같은 순간 여러 번 오는 이벤트를 한 번으로 묶는다
             self.pendingClaudeReload?.cancel()
-            let work = DispatchWorkItem { [weak self] in self?.limits[.claude] = Limits.claude() }
+            let work = DispatchWorkItem { [weak self] in if let self { self.limits[.claude] = Limits.claude(self.claudeLive) } }
             self.pendingClaudeReload = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
         }
@@ -93,9 +100,26 @@ final class UsageStore: ObservableObject {
         claudeWatcher = src
     }
 
+    /// 상태줄이 남긴 값을 바로 보여 주고, `/usage` 조회가 끝나면 다시 반영한다. 로그나 다른 한도는 기다리지 않는다
+    private func refreshClaude() {
+        limits[.claude] = Limits.claude(claudeLive)
+        guard !isReadingClaude else { return }
+        isReadingClaude = true
+        claudeQueue.async { [weak self] in
+            let live = Limits.claudeLive()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isReadingClaude = false
+                if let live { self.claudeLive = live }   // 실패하면 마지막 조회 결과를 계속 쓴다
+                self.limits[.claude] = Limits.claude(self.claudeLive)
+            }
+        }
+    }
+
     func refresh() {
         guard !isLoading else { return }
         isLoading = true
+        refreshClaude()
         let since = Period.month.start()
         queue.async { [weak self] in
             guard let self else { return }
@@ -107,14 +131,14 @@ final class UsageStore: ObservableObject {
             let codex = lim[.codex]
             DispatchQueue.main.async {
                 var early = self.limits
-                early[.claude] = Limits.claude()
+                early[.claude] = Limits.claude(self.claudeLive)
                 early[.codex] = codex
                 self.limits = early
             }
             lim[.gemini] = Limits.antigravity()
             DispatchQueue.main.async {
-                // agy 응답을 기다리는 사이 상태줄이 새 값을 저장했을 수 있어 적용하는 순간에 읽는다
-                lim[.claude] = Limits.claude()
+                // agy 응답을 기다리는 사이 새 값이 왔을 수 있어 적용하는 순간에 읽는다
+                lim[.claude] = Limits.claude(self.claudeLive)
                 self.limits = lim
                 self.records = recs
                 self.installed = found
@@ -636,6 +660,24 @@ extension EnvironmentValues {
     }
 }
 
+/// 한도에 걸려 지금 쓸 수 없을 때만 보이는 안내
+struct LimitNotice: View {
+    let group: LimitGroup
+    @Environment(\.panelNow) private var now   // 바뀌면 다시 그린다
+
+    var body: some View {
+        let _ = now
+        if let notice = group.notice {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.octagon.fill").font(.system(size: 9.5))
+                Text(notice).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(.red)
+            .help(notice)
+        }
+    }
+}
+
 struct LimitBar: View {
     let window: LimitWindow
     let color: Color
@@ -755,12 +797,15 @@ struct AgentRow: View {
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(.secondary)
                             }
-                            let columns = g.windows.count == 1
-                                ? [GridItem(.flexible())]
-                                : [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
-                            LazyVGrid(columns: columns, spacing: 6) {
-                                ForEach(g.windows) { w in
-                                    LimitBar(window: w, color: summary.agent.color)
+                            LimitNotice(group: g)
+                            if !g.windows.isEmpty {
+                                let columns = g.windows.count == 1
+                                    ? [GridItem(.flexible())]
+                                    : [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+                                LazyVGrid(columns: columns, spacing: 6) {
+                                    ForEach(g.windows) { w in
+                                        LimitBar(window: w, color: summary.agent.color)
+                                    }
                                 }
                             }
                         }
@@ -770,10 +815,11 @@ struct AgentRow: View {
                 HStack(spacing: 5) {
                     Image(systemName: "info.circle")
                         .font(.system(size: 10))
-                    Text("남은 한도: Claude Code 상태줄 설정 후 표시")
+                    Text("남은 한도 정보 없음")
                         .font(.system(size: 10.5))
                 }
                 .foregroundStyle(.tertiary)
+                .help("Claude Code에 로그인되어 있는지 확인하세요. 한도가 없는 계정이면 표시되지 않습니다")
             }
 
             // 2차 정보: 세부 토큰·세션·모델 수치 (시각적으로 한 단계 낮춤)

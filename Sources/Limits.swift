@@ -1,7 +1,7 @@
 import Foundation
 
 /// 한도 구간 하나 (예: 5시간 한도 92% 남음)
-struct LimitWindow: Identifiable {
+struct LimitWindow: Identifiable, Equatable, Codable {
     let name: String
     /// 마지막으로 읽은 남은 비율 0...1
     let lastRemaining: Double
@@ -17,7 +17,16 @@ struct LimitWindow: Identifiable {
 struct LimitGroup: Identifiable {
     let label: String?
     let windows: [LimitWindow]
+    /// 지금 쓸 수 없는 이유. 남은 비율을 모르면 windows가 비어 있다
+    var blocked: String? = nil
     var id: String { label ?? "-" }
+
+    /// 화면에 보일 사용 불가 안내. 가장 적게 남았던 한도가 초기화되면 풀린 것으로 보고 숨긴다 (다음 조회 때 서버 값으로 다시 맞춘다)
+    var notice: String? {
+        let least = windows.map(\.lastRemaining).min()
+        let reset = windows.filter { $0.lastRemaining == least }.compactMap(\.resetsAt).max()
+        return reset.map { $0 <= Date() } ?? false ? nil : blocked
+    }
 }
 
 enum Limits {
@@ -64,92 +73,65 @@ enum Limits {
         }
     }
 
-    // MARK: Codex — 세션 로그 token_count 이벤트의 rate_limits
-
-    private struct CodexReading { let logged: Date; let windows: [LimitWindow] }
-    /// 바뀌지 않은 파일은 다시 읽지 않는다 (갱신 작업에서만 쓴다)
-    private static var codexCache: [String: (mtime: Date, size: Int, reading: CodexReading?)] = [:]
-
-    /// 값이 있는 가장 최근 기록을 찾는다. 한도를 다 쓰면 Codex가 값이 빈 기록(primary: null)을 남기고,
-    /// 막 시작한 세션에는 기록이 없어서 마지막 파일의 마지막 기록만 보면 한도가 사라진다.
-    static func codex(_ logs: [CodexLog]) -> [LimitGroup]? {
-        let paths = Set(logs.map(\.url.path))
-        codexCache = codexCache.filter { paths.contains($0.key) }
-        var best: CodexReading?
-        for log in logs {
-            // 최근에 바뀐 순서라, 이 뒤의 파일에는 더 새로운 기록이 없다
-            if let best, log.mtime <= best.logged { break }
-            if let r = codexReading(log), r.logged > (best?.logged ?? .distantPast) { best = r }
-        }
-        return best.map { [LimitGroup(label: nil, windows: $0.windows)] }
-    }
-
-    private static func codexReading(_ log: CodexLog) -> CodexReading? {
-        let path = log.url.path
-        if let c = codexCache[path], c.mtime == log.mtime, c.size == log.size { return c.reading }
-        guard let data = try? Data(contentsOf: log.url) else { return codexCache[path]?.reading }
-        let reading = lastCodexReading(String(decoding: data, as: UTF8.self), mtime: log.mtime)
-        codexCache[path] = (log.mtime, log.size, reading)
-        return reading
-    }
-
-    private static func lastCodexReading(_ text: String, mtime: Date) -> CodexReading? {
-        for line in text.split(separator: "\n").reversed() where line.contains("\"rate_limits\"") {
-            guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-                  let rl = (obj["payload"] as? [String: Any])?["rate_limits"] as? [String: Any] else { continue }
-            let logged = Parsers.date(obj["timestamp"]) ?? mtime
-            let windows = ["primary", "secondary"].compactMap { key -> LimitWindow? in
-                guard let w = rl[key] as? [String: Any],
-                      let used = (w["used_percent"] as? NSNumber)?.doubleValue else { return nil }
-                var reset: Date?
-                if let at = (w["resets_at"] as? NSNumber)?.doubleValue { reset = Date(timeIntervalSince1970: at) }
-                else if let secs = (w["resets_in_seconds"] as? NSNumber)?.doubleValue { reset = logged.addingTimeInterval(secs) }
-                return LimitWindow(name: windowName(key, minutes: (w["window_minutes"] as? NSNumber)?.intValue),
-                                   lastRemaining: max(0, 1 - used / 100), resetsAt: reset)
-            }
-            if !windows.isEmpty { return CodexReading(logged: logged, windows: windows) }
-        }
-        return nil
-    }
-
-    // MARK: Claude Code — 상태줄 스크립트가 남긴 rate_limits 파일
-
-    static let claudeFile = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".claude/agent-usage/rate-limits.json")
-
-    static func claude() -> [LimitGroup]? {
-        guard let data = try? Data(contentsOf: claudeFile),
-              let rl = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        let windows = rl.keys.sorted().compactMap { key -> LimitWindow? in
-            guard let w = rl[key] as? [String: Any],
-                  let used = (w["used_percentage"] as? NSNumber)?.doubleValue else { return nil }
-            var reset = Parsers.date(w["resets_at"])
-            if reset == nil, let at = (w["resets_at"] as? NSNumber)?.doubleValue { reset = Date(timeIntervalSince1970: at) }
-            return LimitWindow(name: windowName(key), lastRemaining: max(0, 1 - used / 100), resetsAt: reset)
-        }
-        return windows.isEmpty ? nil : [LimitGroup(label: nil, windows: windows)]
-    }
-
     // MARK: 공통
 
-    private static func run(_ tool: String, _ args: [String], timeout: TimeInterval) -> Data? {
+    /// 설치된 실행 파일 후보. Finder에서 켠 앱의 PATH에는 시스템 폴더만 있어 기본 설치 위치도 찾는다
+    static func executables(_ name: String) -> [String] {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        var dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        dirs += ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+        let nvm = "\(home)/.nvm/versions/node"
+        dirs += ((try? fm.contentsOfDirectory(atPath: nvm)) ?? [])
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }.map { "\(nvm)/\($0)/bin" }
+        var seen = Set<String>()   // 링크를 푼 실제 경로
+        return dirs.filter { $0.hasPrefix("/") }.map { "\($0)/\(name)" }.filter {
+            fm.isExecutableFile(atPath: $0) && seen.insert(URL(fileURLWithPath: $0).resolvingSymlinksInPath().path).inserted
+        }
+    }
+
+    static func process(_ tool: String, _ args: [String], environment: [String: String] = [:]) -> Process {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = args
+        p.currentDirectoryURL = FileManager.default.temporaryDirectory   // 프로젝트 설정을 읽지 않게
+        var env = ProcessInfo.processInfo.environment.merging(environment) { $1 }
+        // npm으로 설치한 명령은 node 스크립트라 같은 폴더나 Homebrew의 node를 찾을 수 있어야 한다
+        env["PATH"] = [URL(fileURLWithPath: tool).deletingLastPathComponent().path, env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin",
+                       "/opt/homebrew/bin", "/usr/local/bin"].joined(separator: ":")
+        p.environment = env
+        p.standardError = FileHandle.nullDevice
+        return p
+    }
+
+    static func waitForExit(_ p: Process, _ seconds: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while p.isRunning && Date() < end { usleep(20_000) }
+        return !p.isRunning
+    }
+
+    /// npm 실행기는 실제 명령을 자식으로 띄우므로 프로세스 그룹 전체를 끝낸다 (Process는 자식을 새 그룹으로 실행한다)
+    static func stop(_ p: Process) {
+        kill(-p.processIdentifier, SIGTERM)
+        _ = waitForExit(p, 1)
+        kill(-p.processIdentifier, SIGKILL)
+    }
+
+    static func run(_ tool: String, _ args: [String], timeout: TimeInterval, environment: [String: String] = [:]) -> Data? {
+        let p = process(tool, args, environment: environment)
         let pipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return nil }
-        let deadline = Date().addingTimeInterval(timeout)
         var out = Data()
-        let reader = DispatchQueue(label: "limits.read")
         let done = DispatchSemaphore(value: 0)
-        reader.async { out = pipe.fileHandleForReading.readDataToEndOfFile(); done.signal() }
-        if done.wait(timeout: .now() + timeout) == .timedOut || Date() > deadline {
-            p.terminate()
+        DispatchQueue(label: "limits.read").async { out = pipe.fileHandleForReading.readDataToEndOfFile(); done.signal() }
+        // 출력이 끝나는 것과 프로세스가 끝나는 것 모두 제한 시간 안에서만 기다린다
+        let deadline = Date().addingTimeInterval(timeout)
+        guard done.wait(timeout: .now() + timeout) == .success, waitForExit(p, max(1, deadline.timeIntervalSinceNow)) else {
+            stop(p)
             return nil
         }
-        p.waitUntilExit()
         return p.terminationStatus == 0 ? out : nil
     }
 }
