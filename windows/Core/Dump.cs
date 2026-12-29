@@ -8,6 +8,7 @@ public static class Dump
     public static string Text()
     {
         var sb = new StringBuilder();
+        var claude = Task.Run(Limits.QueryClaude);
         var scanner = new LogScanner();
         var recs = scanner.Scan(Period.Month.Start());
         foreach (var p in PeriodInfo.All)
@@ -23,7 +24,7 @@ public static class Dump
         }
         var lim = new (Agent, List<LimitGroup>?)[]
         {
-            (Agent.Claude, Limits.Claude()),
+            (Agent.Claude, Limits.Claude(claude.Result ?? Limits.LoadClaudeLive())),
             (Agent.Codex, Limits.Codex(scanner.CodexLogs)),
             (Agent.Gemini, Limits.Antigravity()),
         };

@@ -16,11 +16,23 @@ public sealed record LimitWindow(string Name, double LastRemaining, DateTime? Re
 
 /// <summary>
 /// 같은 한도를 공유하는 묶음 (Antigravity는 모델 그룹별로 한도가 따로 있다).
-/// Notice는 지금 쓸 수 없을 때의 안내. 이때 남은 비율을 모르면 Windows가 비어 있다
+/// Blocked는 지금 쓸 수 없는 이유. 남은 비율을 모르면 Windows가 비어 있다
 /// </summary>
-public sealed record LimitGroup(string? Label, List<LimitWindow> Windows, string? Notice = null);
+public sealed record LimitGroup(string? Label, List<LimitWindow> Windows, string? Blocked = null)
+{
+    /// <summary>화면에 보일 사용 불가 안내. 가장 적게 남았던 한도가 초기화되면 풀린 것으로 보고 숨긴다 (다음 조회 때 서버 값으로 다시 맞춘다)</summary>
+    public string? Notice
+    {
+        get
+        {
+            if (Blocked == null || Windows.Count == 0) return Blocked;
+            var least = Windows.Min(w => w.LastRemaining);
+            return Windows.Where(w => w.LastRemaining == least).Max(w => w.ResetsAt) <= DateTime.Now ? null : Blocked;
+        }
+    }
+}
 
-public static class Limits
+public static partial class Limits
 {
     public static string WindowName(string raw, int? minutes = null)
     {
@@ -207,9 +219,12 @@ public static class Limits
     const int CodexTimeoutMs = 10_000;
     /// <summary>후보 하나의 제한 시간. 앞 후보가 멈춰도 뒤 후보를 시도할 시간을 남긴다</summary>
     const int CodexCandidateTimeoutMs = 5_000;
-    /// <summary>마지막으로 성공한 codex 경로와 응답 (갱신 작업에서만 쓴다)</summary>
+
+    // 아래 값들은 갱신 작업에서만 쓴다
     static string? lastCodex;
-    static (DateTime At, List<LimitGroup> Groups)? lastCodexLive;
+    /// <summary>실시간 조회로 마지막에 확인한 기본 한도와, 모델별로 따로 있는 추가 한도</summary>
+    static CodexState liveState = new();
+    static Dictionary<string, CodexExtra> liveExtras = new();
 
     /// <summary>
     /// 다른 기기에서 쓴 양이나 크레딧 소진은 이 PC의 로그로 알 수 없어 실시간 조회를 먼저 쓴다.
@@ -217,17 +232,56 @@ public static class Limits
     /// </summary>
     public static List<LimitGroup>? Codex(List<CodexLog> logs)
     {
-        if (CodexLive() is { } live)
+        var live = CodexLive();
+        if (live != null)
         {
-            lastCodexLive = (DateTime.Now, live);
-            return live;
+            liveState = liveState.Merge(live.Main);
+            if (live.Extras is { } extras)
+                // 이름이 빠진 응답이 오면 알던 이름을 유지한다
+                liveExtras = extras.ToDictionary(e => e.Key, e => liveExtras.TryGetValue(e.Key, out var old)
+                    ? new CodexExtra(e.Value.Label ?? old.Label, old.State.Merge(e.Value.State)) : e.Value);
         }
-        var logged = CodexFromLogs(logs);
-        if (lastCodexLive is { } last && (logged == null || logged.Logged <= last.At)) return last.Groups;
-        return logged == null ? null : new() { logged.Group };
+        var state = liveState;
+        // 한도를 다 쓰면 비율 없이 사용 불가만 올 수 있다. 초기화 시각을 알 수 있게 마지막으로 읽은 비율을 찾는다
+        if (live?.Main.Usage == null) state = state.Merge(CodexFromLogs(logs));
+        var groups = liveExtras.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => e.Value.State.Group(e.Value.Label ?? e.Key, live?.At))
+            .Prepend(state.Group(null, live?.At)).OfType<LimitGroup>().ToList();
+        return groups.Count > 0 ? groups : null;
     }
 
-    static List<LimitGroup>? CodexLive()
+    /// <summary>특정 모델만의 한도</summary>
+    sealed record CodexExtra(string? Label, CodexState State);
+
+    /// <summary>
+    /// 한도 하나에 대해 아는 것. 비율(Usage)과 사용 가능 여부(Status)는 따로 기록되기도 해서 확인한 시각을 각각 둔다.
+    /// Status의 Reason이 없으면 쓸 수 있다
+    /// </summary>
+    sealed record CodexState((DateTime At, List<LimitWindow> Windows)? Usage = null, (DateTime At, string? Reason)? Status = null)
+    {
+        /// <summary>각각 더 최근 것을 남긴다</summary>
+        public CodexState Merge(CodexState other) => new(
+            other.Usage is { } u && (Usage == null || u.At > Usage.Value.At) ? u : Usage,
+            other.Status is { } s && (Status == null || s.At > Status.Value.At) ? s : Status);
+
+        /// <summary>checkedAt: 방금 서버에서 확인한 시각. 그보다 오래된 사용 불가에는 언제 기록인지 붙인다</summary>
+        public LimitGroup? Group(string? label, DateTime? checkedAt)
+        {
+            var windows = Usage?.Windows ?? new();
+            string? blocked = null;
+            if (Status is { Reason: { } reason } status)
+            {
+                blocked = status.At == checkedAt ? reason : $"{reason} ({status.At:M'/'d HH':'mm} 기록)";
+                // 막히기 전에 초기화 시각이 지난 비율은 지금 상태와 관계없는 옛 값이다
+                windows = windows.Where(w => w.ResetsAt == null || w.ResetsAt > status.At).ToList();
+            }
+            return windows.Count == 0 && blocked == null ? null : new LimitGroup(label, windows, blocked);
+        }
+    }
+
+    /// <summary>실시간 응답. Extras가 null이면 추가 한도 목록이 없는 응답</summary>
+    sealed record CodexAnswer(DateTime At, CodexState Main, Dictionary<string, CodexExtra>? Extras);
+
+    static CodexAnswer? CodexLive()
     {
         var deadline = Environment.TickCount64 + CodexTimeoutMs;
         return TryCandidates(ref lastCodex, FindCodexCandidates(), deadline, bin => ParseCodexLive(
@@ -313,29 +367,46 @@ public static class Limits
         catch { return null; }
     }
 
-    static List<LimitGroup>? ParseCodexLive(JsonElement? response)
+    static CodexAnswer? ParseCodexLive(JsonElement? response)
     {
         if (response is not { } res) return null;
-        var buckets = new List<(string Id, JsonElement Data)>();
+        var now = DateTime.Now;
+        var buckets = new Dictionary<string, JsonElement>();
         var byId = res.Get("rateLimitsByLimitId");
         if (byId.ValueKind == JsonValueKind.Object)
-            foreach (var b in byId.EnumerateObject()) buckets.Add((b.Name, b.Value));
-        if (buckets.Count == 0) buckets.Add(("codex", res.Get("rateLimits")));
+            foreach (var b in byId.EnumerateObject()) if (b.Value.ValueKind == JsonValueKind.Object) buckets[b.Name] = b.Value;
+        if (buckets.Count == 0 && res.Get("rateLimits") is { ValueKind: JsonValueKind.Object } single)
+            buckets[single.Str("limitId") ?? "codex"] = single;
 
-        // 사용 가능 여부는 서버가 알려 준 값을 따르고, 없을 때만 한도 종류로 판단한다
-        var allowed = res.Get("ordinaryUsageAllowed").ValueKind;
-        var result = new List<LimitGroup>();
-        foreach (var (id, data) in buckets.OrderBy(b => b.Id == "codex" ? 0 : 1))
+        string? Reached(string id) => buckets.TryGetValue(id, out var b) ? b.Str("rateLimitReachedType") : null;
+        (DateTime, List<LimitWindow>)? Usage(string id)
         {
-            var main = id == "codex" || buckets.Count == 1;
-            var windows = CodexWindows(data, "usedPercent", "windowDurationMins", "resetsAt", DateTime.Now);
-            var reached = data.Str("rateLimitReachedType");
-            var blocked = main && allowed is (JsonValueKind.True or JsonValueKind.False) ? allowed == JsonValueKind.False : reached != null;
-            if (windows.Count == 0 && !blocked) continue;
-            result.Add(new LimitGroup(main ? null : data.Str("limitName") ?? id, windows, blocked ? CodexNotice(reached) : null));
+            if (!buckets.TryGetValue(id, out var b)) return null;
+            var w = CodexWindows(b, "usedPercent", "windowDurationMins", "resetsAt", now);
+            return w.Count > 0 ? (now, w) : null;
         }
-        return result.Count > 0 ? result : null;
+
+        var usage = Usage("codex");
+        // 크레딧 소진처럼 워크스페이스 전체에 걸리는 이유는 기본 한도가 아닌 다른 항목(premium)에 적혀 오기도 한다
+        var reason = Reached("codex") ?? buckets.Keys.Order(StringComparer.Ordinal).Select(Reached).FirstOrDefault(IsWorkspaceWide);
+        // 사용 가능 여부는 서버가 알려 준 값을 따르고, 없을 때만 한도 종류로 판단한다
+        (DateTime, string?)? status = res.Get("ordinaryUsageAllowed").ValueKind switch
+        {
+            JsonValueKind.True => (now, null),
+            JsonValueKind.False => (now, CodexNotice(reason)),
+            _ => usage != null || reason != null ? (now, reason == null ? null : CodexNotice(reason)) : null,
+        };
+
+        var extras = new Dictionary<string, CodexExtra>();
+        foreach (var (id, data) in buckets)
+            if (id != "codex")
+                extras[id] = new CodexExtra(data.Str("limitName"), new CodexState(Usage(id),
+                    (now, Reached(id) is { } r && !IsWorkspaceWide(r) ? CodexNotice(r) : null)));
+        if (status == null && extras.Values.All(e => e.State.Usage == null && e.State.Status?.Reason == null)) return null;
+        return new CodexAnswer(now, new CodexState(usage, status), byId.ValueKind == JsonValueKind.Object ? extras : null);
     }
+
+    static bool IsWorkspaceWide(string? reachedType) => reachedType?.StartsWith("workspace_", StringComparison.Ordinal) == true;
 
     static string CodexNotice(string? reachedType) => "사용 불가 · " + reachedType switch
     {
@@ -359,42 +430,41 @@ public static class Limits
         return windows;
     }
 
-    sealed record CodexReading(DateTime Logged, LimitGroup Group);
     /// <summary>바뀌지 않은 파일은 다시 읽지 않는다 (갱신 작업에서만 쓴다)</summary>
-    static readonly Dictionary<string, (DateTime MTime, long Size, CodexReading? Reading)> codexCache = new();
+    static readonly Dictionary<string, (DateTime MTime, long Size, CodexState State)> codexCache = new();
 
     /// <summary>
-    /// 가장 최근 기록을 찾는다. 막 시작한 세션에는 기록이 없을 수 있어 이전 세션까지 본다.
-    /// 한도를 다 쓰면 Codex가 비율 없이(primary: null) rate_limit_reached_type만 남기는데,
-    /// 이때 그 전의 비율을 보여 주면 여유가 있는 것처럼 보이므로 사용 불가로만 표시한다.
+    /// 한도를 다 쓰면 Codex가 비율 없이(primary: null) rate_limit_reached_type만 남기고, 막 시작한 세션에는 기록이 없다.
+    /// 그래서 마지막 기록만 보지 않고, 비율이 있는 가장 최근 기록을 이전 세션까지 찾는다.
     /// </summary>
-    static CodexReading? CodexFromLogs(List<CodexLog> logs)
+    static CodexState CodexFromLogs(List<CodexLog> logs)
     {
         var paths = logs.Select(l => l.Path).ToHashSet();
         foreach (var k in codexCache.Keys.Where(k => !paths.Contains(k)).ToList()) codexCache.Remove(k);
-        CodexReading? best = null;
+        var best = new CodexState();
         foreach (var log in logs)
         {
             // 최근에 바뀐 순서라, 이 뒤의 파일에는 더 새로운 기록이 없다
-            if (best != null && log.MTime <= best.Logged) break;
-            if (ReadCodex(log) is { } r && (best == null || r.Logged > best.Logged)) best = r;
+            if (best.Usage is { } u && log.MTime <= u.At) break;
+            if (ReadCodex(log) is { } s) best = best.Merge(s);
         }
         return best;
     }
 
-    static CodexReading? ReadCodex(CodexLog log)
+    static CodexState? ReadCodex(CodexLog log)
     {
         var hit = codexCache.TryGetValue(log.Path, out var c);
-        if (hit && c.MTime == log.MTime && c.Size == log.Size) return c.Reading;
+        if (hit && c.MTime == log.MTime && c.Size == log.Size) return c.State;
         string text;
-        try { text = Parsers.ReadShared(log.Path); } catch { return hit ? c.Reading : null; }
-        var reading = LastCodexReading(text, log.MTime);
-        codexCache[log.Path] = (log.MTime, log.Size, reading);
-        return reading;
+        try { text = Parsers.ReadShared(log.Path); } catch { return hit ? c.State : null; }
+        var state = LastCodexState(text, log.MTime);
+        codexCache[log.Path] = (log.MTime, log.Size, state);
+        return state;
     }
 
-    static CodexReading? LastCodexReading(string text, DateTime mtime)
+    static CodexState LastCodexState(string text, DateTime mtime)
     {
+        var state = new CodexState();
         var lines = text.Split('\n');
         for (var i = lines.Length - 1; i >= 0; i--)
         {
@@ -407,48 +477,21 @@ public static class Limits
                 var rl = obj.Get("payload").Get("rate_limits");
                 if (rl.ValueKind != JsonValueKind.Object) continue;
                 var logged = Parsers.Date(obj.Get("timestamp")) ?? mtime;
+                var reached = rl.Str("rate_limit_reached_type");
+                // codex가 아닌 항목은 특정 모델만의 한도다. 크레딧 소진처럼 워크스페이스 전체에 걸린 이유만 기본 한도에 적용한다
+                if (rl.Str("limit_id") is { } id && id != "codex")
+                {
+                    if (IsWorkspaceWide(reached) && state.Status == null) state = state with { Status = (logged, CodexNotice(reached)) };
+                    continue;
+                }
                 var windows = CodexWindows(rl, "used_percent", "window_minutes", "resets_at", logged);
-                var notice = rl.Str("rate_limit_reached_type") is { } reached
-                    ? $"{CodexNotice(reached)} ({logged:M'/'d HH':'mm} 기록)" : null;
-                if (windows.Count > 0 || notice != null) return new CodexReading(logged, new LimitGroup(null, windows, notice));
+                if (windows.Count == 0 && reached == null) continue;
+                if (state.Status == null) state = state with { Status = (logged, reached == null ? null : CodexNotice(reached)) };
+                if (windows.Count > 0) return state with { Usage = (logged, windows) };
             }
             catch { continue; }
         }
-        return null;
-    }
-
-    // Claude Code — 상태줄 명령이 남긴 rate_limits 파일
-
-    /// <summary>
-    /// Claude Code 설정 폴더. CLAUDE_CONFIG_DIR(쉼표로 여러 개 가능)의 첫 절대 경로를 쓰고, 없으면 ~/.claude.
-    /// 상태줄 명령과 트레이 앱이 같은 곳을 보도록 설정 등록과 한도 파일 모두 이 값을 쓴다
-    /// </summary>
-    public static string ClaudeHome =>
-        (Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? "")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .FirstOrDefault(Path.IsPathFullyQualified)
-        ?? Path.Combine(LogScanner.Home, ".claude");
-    public static string ClaudeDir => Path.Combine(ClaudeHome, "agent-usage");
-    public static string ClaudeFile => Path.Combine(ClaudeDir, "rate-limits.json");
-
-    public static List<LimitGroup>? Claude()
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(Parsers.ReadShared(ClaudeFile));
-            var rl = doc.RootElement;
-            if (rl.ValueKind != JsonValueKind.Object) return null;
-            var windows = new List<LimitWindow>();
-            foreach (var prop in rl.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
-            {
-                if (prop.Value.Num("used_percentage") is not { } used) continue;
-                var reset = FromEpochOrIso(prop.Value.Get("resets_at"));
-                var remaining = Math.Max(0, 1 - used / 100);
-                windows.Add(new LimitWindow(WindowName(prop.Name), remaining, reset));
-            }
-            return windows.Count == 0 ? null : new() { new LimitGroup(null, windows) };
-        }
-        catch { return null; }
+        return state;
     }
 
     // 공통
@@ -468,7 +511,7 @@ public static class Limits
             // /s: 바깥 따옴표만 벗기므로 공백·괄호가 든 경로도 그대로 실행된다. /d: AutoRun 무시, /v:off: ! 확장 끔
             // 환경 변수나 PATH로 다른 cmd.exe가 실행되지 않게 시스템 폴더의 절대 경로를 쓴다
             psi.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-            psi.Arguments = $"/d /v:off /s /c \"\"{tool}\" {string.Join(' ', args)}\"";
+            psi.Arguments = $"/d /v:off /s /c \"\"{tool}\" {string.Join(' ', args.Select(a => a.Length == 0 ? "\"\"" : a))}\"";
         }
         else
         {

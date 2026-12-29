@@ -17,6 +17,8 @@ sealed class UsageStore : IDisposable
     readonly System.Windows.Forms.Timer timer = new() { Interval = 300_000 };
     readonly System.Windows.Forms.Timer debounce = new() { Interval = 300 };
     FileSystemWatcher? watcher;
+    /// <summary>마지막으로 조회한 Claude 한도 (UI 스레드에서만 쓴다)</summary>
+    ClaudeLive? claudeLive = Core.Limits.LoadClaudeLive();
 
     public UsageStore(SynchronizationContext ui)
     {
@@ -30,6 +32,7 @@ sealed class UsageStore : IDisposable
             Changed?.Invoke();
         };
         WatchClaudeLimits();
+        ApplyLimits(Limits);   // 첫 조회가 끝나기 전에도 저장해 둔 값을 보여 준다
         Refresh();
     }
 
@@ -56,17 +59,27 @@ sealed class UsageStore : IDisposable
     void ApplyLimits(Dictionary<Agent, List<LimitGroup>> from)
     {
         var lim = new Dictionary<Agent, List<LimitGroup>>(from);
-        if (Core.Limits.Claude() is { } c) lim[Agent.Claude] = c; else lim.Remove(Agent.Claude);
+        if (Core.Limits.Claude(claudeLive) is { } c) lim[Agent.Claude] = c; else lim.Remove(Agent.Claude);
         Limits = lim;
     }
 
-    /// <summary>토큰 집계를 먼저 보여 주고, 외부 명령을 기다리는 한도는 조회가 끝나면 따로 반영한다</summary>
+    /// <summary>토큰 집계를 먼저 보여 주고, 외부 명령을 기다리는 한도는 조회가 끝나면 따로 반영한다 (Claude는 로그를 읽는 동안에도 조회한다)</summary>
     public void Refresh()
     {
         if (IsLoading) return;
         IsLoading = true;
         Changed?.Invoke();
         var since = Period.Month.Start();
+        var claude = Task.Run(() =>
+        {
+            if (Core.Limits.QueryClaude() is not { } live) return;   // 실패하면 마지막 조회 결과를 계속 쓴다
+            ui.Post(_ =>
+            {
+                claudeLive = live;
+                ApplyLimits(Limits);
+                Changed?.Invoke();
+            }, null);
+        });
         Task.Run(() =>
         {
             Dictionary<Agent, List<LimitGroup>>? lim = null;
@@ -92,6 +105,7 @@ sealed class UsageStore : IDisposable
                 lim = fresh;
             }
             catch { }
+            try { claude.Wait(); } catch { }
             ui.Post(_ =>
             {
                 if (lim != null) ApplyLimits(lim);
